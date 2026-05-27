@@ -845,10 +845,10 @@ export default function Perpetual() {
               </div>
             </div>
           </div>
-          <div className="flex h-[calc(100%-48px)] min-h-0 flex-col overflow-hidden px-4 py-3 text-xs">
-            <div className="mb-2">
+          <div className="flex h-[calc(100%-48px)] min-h-0 flex-col overflow-hidden px-4 py-2 text-xs">
+            <div className="flex-shrink-0">
               <SectionTitle>账户状态</SectionTitle>
-              <div className="rounded-lg border border-[#243244] bg-[#0d1422] px-3 py-2">
+              <div className="rounded-lg border border-[#243244] bg-[#0d1422] px-3 py-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-slate-500">可用保证金</span>
                   <div className="flex items-center gap-2">
@@ -869,26 +869,26 @@ export default function Perpetual() {
               </div>
             </div>
 
-            <div className="mb-2">
+            <div className="mt-2 flex-shrink-0">
               <SectionTitle>杠杆设置</SectionTitle>
-              <div className="rounded-lg border border-[#243244] bg-[#0d1422] px-3 py-2">
+              <div className="rounded-lg border border-[#243244] bg-[#0d1422] px-3 py-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400">当前倍数</span>
                   <span className={leverage >= 50 ? "font-semibold text-red-300" : leverage >= 10 ? "font-semibold text-yellow-300" : "font-semibold text-slate-300"}>{leverage}x</span>
                 </div>
-                <input type="range" min="1" max="100" value={leverage} onChange={(e) => setLeverage(num(e.target.value, 1))} className="mt-2 w-full accent-green-500" />
-                <div className="mt-2 grid grid-cols-6 gap-1">
+                <input type="range" min="1" max="100" value={leverage} onChange={(e) => setLeverage(num(e.target.value, 1))} className="mt-1.5 w-full accent-green-500" />
+                <div className="mt-1.5 grid grid-cols-6 gap-1">
                   {LEVERAGE_PRESETS.map((item) => (
                     <button key={item} type="button" onClick={() => setLeverage(item)} className={`h-7 rounded-md border text-[11px] transition ${leverage === item ? "border-green-500/40 bg-green-500/15 text-green-300" : "border-[#243244] bg-[#111a2b] text-slate-400 hover:text-slate-200"}`}>{item}x</button>
                   ))}
                 </div>
-                <p className={`mt-2 text-xs ${leverage >= 50 ? "text-red-300" : leverage >= 10 ? "text-yellow-300" : "text-slate-500"}`}>
+                <p className={`mt-1.5 truncate text-xs ${leverage >= 50 ? "text-red-300" : leverage >= 10 ? "text-yellow-300" : "text-slate-500"}`}>
                   {leverage >= 50 ? "高杠杆：价格小幅反向波动也可能触发强平" : leverage >= 10 ? "中高杠杆：注意控制仓位和止损位置" : "低杠杆：保证金占用较高，强平风险更低"}
                 </p>
               </div>
             </div>
 
-            <div className="mb-2 border-t border-[#243244] pt-2">
+            <div className="mt-2 flex-shrink-0">
               <SectionTitle>委托信息</SectionTitle>
               <div className="grid grid-cols-2 gap-3">
               <label className="text-slate-400">
@@ -918,7 +918,7 @@ export default function Perpetual() {
               </div>
             </div>
 
-            <div className="mb-2">
+            <div className="mt-2 flex-shrink-0">
               <SectionTitle>止盈止损</SectionTitle>
               <div className="grid grid-cols-2 gap-3">
               <label className="text-slate-400">
@@ -946,7 +946,7 @@ export default function Perpetual() {
               </div>
             </div>
 
-            <div className="mb-2">
+            <div className="mt-2 flex-shrink-0">
               <SectionTitle
                 right={
                   insufficient ? (
@@ -959,41 +959,29 @@ export default function Perpetual() {
               >
                 风险预估
               </SectionTitle>
-              <div className={`rounded-lg border p-3 ${insufficient ? "border-red-500/25 bg-red-500/10" : "border-[#243244] bg-[#0d1422]"}`} title={insufficient ? "所需保证金 + 预估手续费 已超过可用保证金" : ""}>
-                <div className="grid grid-cols-2 gap-2 text-slate-400">
-                  <div className="rounded-md border border-[#243244] bg-[#0b1220] px-2 py-1.5">
-                    <div className="text-[11px] text-slate-500">名义价值</div>
-                    <div className="mt-0.5 text-right font-semibold text-slate-100">{fmt(estimate.notional, 2)}</div>
+              <div className={`rounded-lg p-2 ${insufficient ? "bg-red-500/10" : "bg-[#0d1422]"}`} title={insufficient ? "所需保证金 + 预估手续费 已超过可用保证金" : ""}>
+                <div className="grid grid-cols-3 gap-2">
+                  <div className={`${insufficient ? "bg-red-500/15" : "bg-sky-500/10"} rounded-md px-2 py-1.5`}>
+                    <div className="truncate text-[11px] text-slate-400">所需保证金</div>
+                    <div className={`mt-0.5 truncate text-right font-semibold ${insufficient ? "text-red-300" : "text-slate-100"}`}>{fmt(estimate.margin, 2)}</div>
                   </div>
-                  <div className={`rounded-md border px-2 py-1.5 ${insufficient ? "border-red-500/30 bg-red-500/10" : "border-[#243244] bg-[#0b1220]"}`}>
-                    <div className="text-[11px] text-slate-500">所需保证金</div>
-                    <div className={`mt-0.5 text-right font-semibold ${insufficient ? "text-red-300" : "text-slate-100"}`}>{fmt(estimate.margin, 2)}</div>
+                  <div className={`${estimate.remain < 0 ? "bg-red-500/15" : "bg-emerald-500/10"} rounded-md px-2 py-1.5`}>
+                    <div className="truncate text-[11px] text-slate-400">剩余可用</div>
+                    <div className={`mt-0.5 truncate text-right font-semibold ${estimate.remain < 0 ? "text-red-300" : "text-emerald-200"}`}>{fmt(estimate.remain, 2)}</div>
                   </div>
-                  <div className="rounded-md border border-[#243244] bg-[#0b1220] px-2 py-1.5">
-                    <div className="text-[11px] text-slate-500">预估手续费</div>
-                    <div className="mt-0.5 text-right font-semibold text-slate-100">{fmt(estimate.fee, 2)}</div>
-                  </div>
-                  <div className={`rounded-md border px-2 py-1.5 ${estimate.remain < 0 ? "border-red-500/30 bg-red-500/10" : "border-[#243244] bg-[#0b1220]"}`}>
-                    <div className="text-[11px] text-slate-500">剩余可用</div>
-                    <div className={`mt-0.5 text-right font-semibold ${estimate.remain < 0 ? "text-red-300" : "text-slate-100"}`}>{fmt(estimate.remain, 2)}</div>
-                  </div>
-                  <div className="rounded-md border border-[#243244] bg-[#0b1220] px-2 py-1.5">
-                    <div className="text-[11px] text-slate-500">维持保证金率</div>
-                    <div className="mt-0.5 text-right font-semibold text-slate-100">{fmt(estimate.mmr * 100, 2)}%</div>
-                  </div>
-                  <div className="rounded-md border border-[#243244] bg-[#0b1220] px-2 py-1.5">
-                    <div className="text-[11px] text-slate-500">强平价</div>
-                    <div className="mt-0.5 text-right font-semibold text-yellow-300">{estimate.liq > 0 ? fmt(estimate.liq, contract.pricePrecision) : "无爆仓风险"}</div>
+                  <div className="rounded-md bg-yellow-500/10 px-2 py-1.5">
+                    <div className="truncate text-[11px] text-slate-400">强平价</div>
+                    <div className="mt-0.5 truncate text-right font-semibold text-yellow-300">{estimate.liq > 0 ? fmt(estimate.liq, contract.pricePrecision) : "无爆仓风险"}</div>
                   </div>
                 </div>
-                <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[#243244]">
+                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[#243244]">
                   <div className={`${estimate.risk > 90 ? "bg-red-500" : estimate.risk > 70 ? "bg-orange-400" : "bg-green-400"} h-full rounded-full`} style={{ width: `${estimate.risk}%` }} />
                 </div>
-                <p className="mt-1 text-slate-500">{estimate.liq > 0 ? `反向波动≥${fmt(estimate.distance, 2)}%将触发强平` : "1x 显示无爆仓风险"}</p>
+                <p className="mt-1 truncate text-slate-500">{estimate.liq > 0 ? `反向波动≥${fmt(estimate.distance, 2)}%将触发强平` : "1x 显示无爆仓风险"}</p>
               </div>
             </div>
 
-            <button disabled={submitDisabled} onClick={submitOrder} className={`mt-auto h-11 flex-shrink-0 rounded-lg text-sm font-semibold transition ${submitDisabled ? "cursor-not-allowed bg-slate-700 text-slate-400" : orderSide === "long" ? "bg-green-500 text-white hover:bg-green-400" : "bg-red-500 text-white hover:bg-red-400"}`}>
+            <button disabled={submitDisabled} onClick={submitOrder} className={`mt-auto h-10 flex-shrink-0 rounded-lg text-sm font-semibold transition ${submitDisabled ? "cursor-not-allowed bg-slate-700 text-slate-400" : orderSide === "long" ? "bg-green-500 text-white hover:bg-green-400" : "bg-red-500 text-white hover:bg-red-400"}`}>
               确认{sideText(orderSide, reduceOnly)}（{orderType === "limit" ? "限价" : "市价"}）
             </button>
           </div>
