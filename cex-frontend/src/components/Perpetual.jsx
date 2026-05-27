@@ -974,6 +974,17 @@ export default function Perpetual() {
                     <div className="mt-0.5 truncate text-right font-semibold text-yellow-300">{estimate.liq > 0 ? fmt(estimate.liq, contract.pricePrecision) : "无爆仓风险"}</div>
                   </div>
                 </div>
+                <div className="mt-1.5 grid grid-cols-3 gap-2 rounded-md bg-black/10 px-2 py-1 text-[11px] text-slate-500">
+                  <span className="truncate">
+                    名义 <b className="ml-1 font-medium text-slate-300">{fmt(estimate.notional, 2)}</b>
+                  </span>
+                  <span className="truncate text-center">
+                    手续费 <b className="ml-1 font-medium text-slate-300">{fmt(estimate.fee, 2)}</b>
+                  </span>
+                  <span className="truncate text-right">
+                    维持率 <b className="ml-1 font-medium text-slate-300">{fmt(estimate.mmr * 100, 2)}%</b>
+                  </span>
+                </div>
                 <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[#243244]">
                   <div className={`${estimate.risk > 90 ? "bg-red-500" : estimate.risk > 70 ? "bg-orange-400" : "bg-green-400"} h-full rounded-full`} style={{ width: `${estimate.risk}%` }} />
                 </div>
