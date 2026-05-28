@@ -266,12 +266,12 @@ function Tip({ title, children }) {
 
 function MiniStat({ label, value, sub, tip }) {
   return (
-    <div className="min-w-0 flex-1 rounded-lg bg-[#0d1422] px-3 py-2 ring-1 ring-[#243244]/70">
-      <div className="flex items-center gap-1 text-xs text-slate-400">
+    <div className="min-w-0 flex-1 rounded-lg bg-[#0d1422] px-3 py-2">
+      <div className="flex items-center gap-1 text-xs text-slate-500">
         {label}
         {tip}
       </div>
-      <div className="mt-1 truncate text-sm font-semibold text-slate-100">{value}</div>
+      <div className="mt-1 truncate text-sm font-semibold text-white">{value}</div>
       {sub && <div className="mt-0.5 truncate text-xs text-slate-500">{sub}</div>}
     </div>
   );
@@ -627,10 +627,10 @@ export default function Perpetual() {
     return (
       <div className="relative grid h-6 grid-cols-3 items-center overflow-hidden text-sm">
         <div
-          className={`absolute inset-y-0 right-0 ${isAsk ? "bg-red-500/20" : "bg-emerald-500/20"}`}
+          className={`absolute inset-y-0 right-0 ${isAsk ? "bg-red-500/20" : "bg-green-500/20"}`}
           style={{ width: `${row.percent}%` }}
         />
-        <span className={`relative text-left ${isAsk ? "text-red-400" : "text-emerald-400"}`}>{fmt(row.price, contract.pricePrecision)}</span>
+        <span className={`relative text-left ${isAsk ? "text-red-400" : "text-green-400"}`}>{fmt(row.price, contract.pricePrecision)}</span>
         <span className="relative text-center text-slate-100">{fmt(row.amount, contract.amountPrecision)}</span>
         <span className="relative text-right text-slate-500">{fmt(row.total, contract.amountPrecision)}</span>
       </div>
@@ -642,16 +642,16 @@ export default function Perpetual() {
       return <div className="py-10 text-center text-sm text-slate-500">暂无数据</div>;
     }
     return rows.map((item) => (
-      <div key={`${type}-${item.id}`} className="grid grid-cols-[1.2fr_1fr_1fr_1fr_1fr_1fr_90px] items-center border-t border-slate-800 px-4 py-2 text-sm">
+      <div key={`${type}-${item.id}`} className="grid grid-cols-[1.2fr_1fr_1fr_1fr_1fr_1fr_90px] items-center border-b border-[#243244]/60 px-4 py-2.5 text-sm transition hover:bg-white/[0.03]">
         <span title={item.symbol}>{item.symbol}</span>
-        <span className={item.side === "short" ? "text-red-400" : "text-emerald-400"}>{sideText(item.side, item.reduceOnly)}</span>
+        <span className={item.side === "short" ? "text-red-400" : "text-green-400"}>{sideText(item.side, item.reduceOnly)}</span>
         <span>{fmt(item.price, contract.pricePrecision)}</span>
         <span>{fmt(item.amount, contract.amountPrecision)}</span>
         <span>{item.leverage}x</span>
         <span>{formatTime(item.time, true)}</span>
         <span className="text-right">
           {type === "open" ? (
-            <button onClick={() => cancelOrder(item.id)} className="rounded border border-red-500/40 px-3 py-1 text-red-300 hover:bg-red-500/15">撤单</button>
+            <button onClick={() => cancelOrder(item.id)} className="inline-flex min-w-[64px] items-center justify-center rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs font-medium text-red-300 transition hover:border-red-400/60 hover:bg-red-500/20 hover:text-red-100 active:scale-[0.98]">撤单</button>
           ) : (
             <span className="text-slate-400">{item.status}</span>
           )}
@@ -670,14 +670,14 @@ export default function Perpetual() {
 
       <div className="flex h-full min-h-0 flex-col p-2">
       <section className="mb-2 flex h-[82px] flex-shrink-0 items-center gap-3 overflow-hidden rounded-xl border border-[#243244] bg-[#151d2f] px-4 py-3">
-        <select value={symbol} onChange={(e) => setSymbol(e.target.value)} className="h-12 w-[210px] flex-shrink-0 rounded-lg border border-[#2d3548] bg-[#0d1422] px-4 text-lg font-bold text-white outline-none transition-colors focus:border-green-400 focus:ring-1 focus:ring-green-400/35">
+        <select value={symbol} onChange={(e) => setSymbol(e.target.value)} className="h-12 w-[210px] flex-shrink-0 rounded-lg border border-[#2d3548] bg-[#0d1422] px-4 text-lg font-semibold text-white outline-none transition-colors focus:border-green-400 focus:ring-1 focus:ring-green-400/35">
           {contracts.map((item) => (
             <option key={item.symbol} value={item.symbol}>{item.name}</option>
           ))}
         </select>
         <div className="w-[150px] flex-shrink-0">
-          <div className="text-2xl font-bold text-slate-50">{fmt(priceInfo.lastPrice || priceInfo.markPrice, contract.pricePrecision)}</div>
-          <div className={`${num(priceInfo.changeRate) >= 0 ? "text-emerald-400" : "text-red-400"} text-sm`}>{pct(priceInfo.changeRate || 0)}</div>
+          <div className="text-xl font-bold text-white">{fmt(priceInfo.lastPrice || priceInfo.markPrice, contract.pricePrecision)}</div>
+          <div className={`${num(priceInfo.changeRate) >= 0 ? "text-green-400" : "text-red-400"} text-sm`}>{pct(priceInfo.changeRate || 0)}</div>
         </div>
         <MiniStat label="标记价格" value={fmt(priceInfo.markPrice || priceInfo.lastPrice, contract.pricePrecision)} tip={<Tip title="标记价格">标记价格用于盈亏、强平和止盈止损触发，真实交易所通常由指数价格加资金费率基差计算。</Tip>} />
         <MiniStat label="指数价格" value={fmt(priceInfo.indexPrice || priceInfo.lastPrice, contract.pricePrecision)} tip={<Tip title="指数价格">指数价格代表外部市场综合价格，通常来自多个主流交易所的现货价格加权平均。</Tip>} />
@@ -693,22 +693,22 @@ export default function Perpetual() {
         <section className="min-h-0 min-w-0 xl:col-span-7">
           <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_250px] gap-2">
           <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-[#243244] bg-[#151d2f]">
-            <div className="flex h-12 flex-shrink-0 items-center justify-between border-b border-[#243244] px-4">
+            <div className="flex h-12 flex-shrink-0 items-center gap-3 border-b border-[#243244] px-4">
               <div className="flex gap-2">
                 {PERIODS.map((item) => (
-                  <button key={item.key} onClick={() => setPeriod(item.key)} className={`rounded px-3 py-1.5 text-sm ${period === item.key ? "bg-emerald-500/20 text-emerald-300" : "text-slate-400 hover:text-slate-100"}`}>
+                  <button key={item.key} onClick={() => setPeriod(item.key)} className={`rounded-lg px-3 py-1.5 text-xs ${period === item.key ? "bg-green-500/10 text-green-400" : "text-slate-400 hover:bg-[#0d1422]"}`}>
                     {item.label}
                   </button>
                 ))}
               </div>
               {activeKline && (
-                <div className="flex gap-3 text-xs text-slate-400">
+                <div className="ml-auto flex min-w-0 items-center justify-end overflow-hidden border-l border-[#243244] pl-3 text-xs text-slate-400">
                   <span>{formatTime(activeKline.time, true)}</span>
-                  <span>开 {fmt(activeKline.open, contract.pricePrecision)}</span>
-                  <span>高 {fmt(activeKline.high, contract.pricePrecision)}</span>
-                  <span>低 {fmt(activeKline.low, contract.pricePrecision)}</span>
-                  <span>收 {fmt(activeKline.close, contract.pricePrecision)}</span>
-                  <span>量 {fmt(activeKline.volume, contract.amountPrecision)}</span>
+                  <span className="ml-3 whitespace-nowrap">开 {fmt(activeKline.open, contract.pricePrecision)}</span>
+                  <span className="whitespace-nowrap">高 {fmt(activeKline.high, contract.pricePrecision)}</span>
+                  <span className="whitespace-nowrap">低 {fmt(activeKline.low, contract.pricePrecision)}</span>
+                  <span className="whitespace-nowrap">收 {fmt(activeKline.close, contract.pricePrecision)}</span>
+                  <span className="whitespace-nowrap">量 {fmt(activeKline.volume, contract.amountPrecision)}</span>
                 </div>
               )}
             </div>
@@ -716,35 +716,35 @@ export default function Perpetual() {
           </div>
 
           <div className="min-h-0 overflow-hidden rounded-xl border border-[#243244] bg-[#151d2f]">
-            <div className="flex h-12 items-center gap-6 border-b border-[#243244] px-4 text-sm">
+            <div className="flex h-12 flex-shrink-0 items-center gap-6 border-b border-[#243244] px-4">
               {[
                 ["positions", `持仓(${positions.length})`],
                 ["open", `当前委托(${openOrders.length})`],
                 ["history", "历史委托"],
               ].map(([key, label]) => (
-                <button key={key} onClick={() => setTab(key)} className={tab === key ? "text-emerald-300" : "text-slate-400"}>{label}</button>
+                <button key={key} onClick={() => setTab(key)} className={`text-sm ${tab === key ? "font-medium text-green-400" : "text-slate-400"}`}>{label}</button>
               ))}
             </div>
             {tab === "positions" ? (
               <div className="text-sm">
-                <div className="grid grid-cols-[1fr_1fr_1fr_1fr_1fr_1fr_90px] px-4 py-3 font-semibold text-slate-400">
+                <div className="grid grid-cols-[1fr_1fr_1fr_1fr_1fr_1fr_90px] px-4 py-2.5 font-semibold text-slate-400 shadow-[0_1px_0_0_#243244]">
                   <span>方向/杠杆</span><span>数量</span><span>开仓/标记</span><span>强平/距离</span><span>保证金/率</span><span>盈亏/ROE</span><span className="text-right">操作</span>
                 </div>
                 {positions.length ? positions.map((p) => (
-                  <div key={p.id} className="grid grid-cols-[1fr_1fr_1fr_1fr_1fr_1fr_90px] items-center border-t border-slate-800 px-4 py-2">
-                    <span className={p.side === "short" ? "text-red-400" : "text-emerald-400"}>{p.symbol} {p.side === "short" ? "空仓" : "多仓"} <b className="text-slate-400">{p.leverage}x</b></span>
+                  <div key={p.id} className="grid grid-cols-[1fr_1fr_1fr_1fr_1fr_1fr_90px] items-center border-b border-[#243244]/60 px-4 py-2.5 transition hover:bg-white/[0.03]">
+                    <span className={p.side === "short" ? "text-red-400" : "text-green-400"}>{p.symbol} {p.side === "short" ? "空仓" : "多仓"} <b className="text-slate-400">{p.leverage}x</b></span>
                     <span>{fmt(p.amount, contract.amountPrecision)}</span>
                     <span>{fmt(p.entryPrice, contract.pricePrecision)}<br /><small className="text-slate-500">{fmt(p.markPrice, contract.pricePrecision)}</small></span>
                     <span className="text-yellow-300">{p.liquidationPrice > 0 ? fmt(p.liquidationPrice, contract.pricePrecision) : "无"}<br /><small className="text-slate-500">--</small></span>
                     <span>{fmt(p.margin, 2)}<br /><small className="text-slate-500">{fmt(p.marginRate * 100, 2)}%</small></span>
-                    <span className={p.unrealizedPnl >= 0 ? "text-emerald-400" : "text-red-400"}>{fmt(p.unrealizedPnl, 2)}</span>
-                    <span className="text-right"><button onClick={() => closePosition(p)} className="rounded border border-red-500/40 px-3 py-1 text-red-300 hover:bg-red-500/15">平仓</button></span>
+                    <span className={p.unrealizedPnl >= 0 ? "text-green-400" : "text-red-400"}>{fmt(p.unrealizedPnl, 2)}</span>
+                    <span className="text-right"><button onClick={() => closePosition(p)} className="inline-flex min-w-[64px] items-center justify-center rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs font-medium text-red-300 transition hover:border-red-400/60 hover:bg-red-500/20 hover:text-red-100 active:scale-[0.98]">平仓</button></span>
                   </div>
                 )) : <div className="py-12 text-center text-slate-500">暂无持仓</div>}
               </div>
             ) : (
               <div>
-                <div className="grid grid-cols-[1.2fr_1fr_1fr_1fr_1fr_1fr_90px] px-4 py-3 text-sm font-semibold text-slate-400">
+                <div className="grid grid-cols-[1.2fr_1fr_1fr_1fr_1fr_1fr_90px] px-4 py-2.5 text-sm font-semibold text-slate-400 shadow-[0_1px_0_0_#243244]">
                   <span>合约</span><span>方向</span><span>价格</span><span>数量</span><span>杠杆</span><span>时间</span><span className="text-right">操作</span>
                 </div>
                 {renderRows(tab === "open" ? openOrders : historyOrders, tab)}
@@ -758,18 +758,20 @@ export default function Perpetual() {
           <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_250px] gap-2">
           <div className="min-h-0 overflow-hidden rounded-xl border border-[#243244] bg-[#151d2f]">
             <div className="flex h-12 items-center justify-between border-b border-[#243244] px-4">
-              <b>订单簿</b><span className="text-sm text-slate-500">16档</span>
+              <h3 className="text-sm font-semibold">订单簿</h3><span className="text-xs text-slate-500">16档</span>
             </div>
-            <div className="px-4 py-2">
-              <div className="mb-1 grid grid-cols-3 text-xs text-slate-400">
+            <div className="px-4 py-1.5">
+              <div className="mb-1 grid grid-cols-3 text-xs text-slate-500">
                 <span>价格(USDT) <Tip title="订单簿价格">卖盘最低价靠近最新价，买盘最高价靠近最新价。</Tip></span>
                 <span className="text-center">数量({contract.baseCoin})</span>
                 <span className="text-right">累计 <Tip title="深度条">每侧单独计算：当前累计数量 / 该侧最大累计数量。</Tip></span>
               </div>
               <div>{askRows.map((row, index) => <div key={`ask-${index}`}>{renderBookRow(row, "ask")}</div>)}</div>
-              <div className="my-3 rounded border border-slate-700 bg-slate-950 px-4 py-3 text-center text-2xl font-bold text-slate-50">
+              <div className="my-2 rounded-md border border-[#243244] bg-[#0d1422] px-2 py-2 text-center">
+                <span className={`text-base font-semibold ${num(priceInfo.changeRate) >= 0 ? "text-green-400" : "text-red-400"}`}>
                 {fmt(priceInfo.lastPrice || priceInfo.markPrice, contract.pricePrecision)}
-                <span className="ml-2 text-sm font-normal text-slate-500">标记 {fmt(priceInfo.markPrice || priceInfo.lastPrice, contract.pricePrecision)}</span>
+                </span>
+                <span className="ml-2 text-xs font-normal text-slate-500">标记 {fmt(priceInfo.markPrice || priceInfo.lastPrice, contract.pricePrecision)}</span>
               </div>
               <div>{bidRows.map((row, index) => <div key={`bid-${index}`}>{renderBookRow(row, "bid")}</div>)}</div>
             </div>
@@ -777,15 +779,15 @@ export default function Perpetual() {
 
           <div className="min-h-0 overflow-hidden rounded-xl border border-[#243244] bg-[#151d2f]">
             <div className="flex h-12 items-center justify-between border-b border-[#243244] px-4">
-              <b>最新成交</b><span className="text-sm text-slate-500">{trades.length}</span>
+              <h3 className="text-sm font-semibold">最新成交</h3><span className="text-xs text-slate-500">{trades.length}</span>
             </div>
-            <div className="px-4 py-2">
-              <div className="grid grid-cols-3 text-xs text-slate-400"><span>时间</span><span className="text-center">价格</span><span className="text-right">数量</span></div>
+            <div className="px-4 py-1.5">
+              <div className="grid grid-cols-3 text-xs text-slate-500"><span className="text-center">时间</span><span className="text-center">价格</span><span className="text-center">数量</span></div>
               {trades.slice(0, 9).map((item) => (
                 <div key={item.id} className="grid h-7 grid-cols-3 items-center text-sm">
-                  <span className="text-slate-500">{formatTime(item.time)}</span>
-                  <span className={`text-center ${item.side === "sell" ? "text-red-400" : "text-emerald-400"}`}>{fmt(item.price, contract.pricePrecision)}</span>
-                  <span className="text-right">{fmt(item.amount, contract.amountPrecision)}</span>
+                  <span className="text-center text-slate-500">{formatTime(item.time)}</span>
+                  <span className={`text-center ${item.side === "sell" ? "text-red-400" : "text-green-400"}`}>{fmt(item.price, contract.pricePrecision)}</span>
+                  <span className="text-center text-slate-300">{fmt(item.amount, contract.amountPrecision)}</span>
                 </div>
               ))}
             </div>
@@ -992,7 +994,7 @@ export default function Perpetual() {
               </div>
             </div>
 
-            <button disabled={submitDisabled} onClick={submitOrder} className={`mt-auto h-10 flex-shrink-0 rounded-lg text-sm font-semibold transition ${submitDisabled ? "cursor-not-allowed bg-slate-700 text-slate-400" : orderSide === "long" ? "bg-green-500 text-white hover:bg-green-400" : "bg-red-500 text-white hover:bg-red-400"}`}>
+            <button disabled={submitDisabled} onClick={submitOrder} className={`mt-auto h-10 flex-shrink-0 rounded-lg text-sm font-medium transition ${submitDisabled ? "cursor-not-allowed bg-slate-700 text-slate-400" : orderSide === "long" ? "bg-green-500 text-white hover:bg-green-400" : "bg-red-500 text-white hover:bg-red-400"}`}>
               确认{sideText(orderSide, reduceOnly)}（{orderType === "limit" ? "限价" : "市价"}）
             </button>
           </div>
