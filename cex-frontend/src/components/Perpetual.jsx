@@ -301,7 +301,12 @@ export default function Perpetual() {
   const [hoverKline, setHoverKline] = useState(null);
   const [book, setBook] = useState({ asks: [], bids: [] });
   const [trades, setTrades] = useState([]);
-  const [priceInfo, setPriceInfo] = useState({ lastPrice: 50000, markPrice: 50000, indexPrice: 50000 });
+  const [priceInfo, setPriceInfo] = useState({
+    symbol: DEFAULT_CONTRACT.symbol,
+    lastPrice: 50000,
+    markPrice: 50000,
+    indexPrice: 50000,
+  });
   const [fundingRate, setFundingRate] = useState(0);
   const [account, setAccount] = useState({ availableMargin: 0, balance: 0 });
   const [showTransferModal, setShowTransferModal] = useState(false);
@@ -318,6 +323,7 @@ export default function Perpetual() {
   const [marginMode, setMarginMode] = useState("isolated");
   const [leverage, setLeverage] = useState(1);
   const [price, setPrice] = useState("");
+  const [priceTouched, setPriceTouched] = useState(false);
   const [amount, setAmount] = useState("0.001");
   const [reduceOnly, setReduceOnly] = useState(false);
   const [takeProfitPrice, setTakeProfitPrice] = useState("");
@@ -330,7 +336,9 @@ export default function Perpetual() {
   );
 
   const availableMargin = pick(account, ["availableMargin", "AvailableMargin", "available", "balance"], 0);
-  const effectivePrice = orderType === "market" ? priceInfo.markPrice : num(price);
+  const referenceOrderPrice =
+    priceInfo.symbol === symbol ? num(priceInfo.markPrice || priceInfo.lastPrice || priceInfo.indexPrice, 0) : 0;
+  const effectivePrice = orderType === "market" ? referenceOrderPrice : num(price);
   const estimate = calcEstimate({
     price: effectivePrice,
     amount: num(amount),
@@ -414,7 +422,15 @@ export default function Perpetual() {
 
   useEffect(() => {
     setAmount(String(contract.minAmount || 0.001));
+    setPrice("");
+    setPriceTouched(false);
+    setErrors({});
   }, [contract.symbol]);
+
+  useEffect(() => {
+    if (orderType !== "limit" || priceTouched || price || referenceOrderPrice <= 0) return;
+    setPrice(fmt(referenceOrderPrice, contract.pricePrecision));
+  }, [orderType, priceTouched, price, referenceOrderPrice, contract.pricePrecision]);
 
   useEffect(() => {
     let alive = true;
@@ -428,7 +444,7 @@ export default function Perpetual() {
         perpetualApi.getLatestFundingRate(params, { skipErrorAlert: true }),
       ]);
       if (!alive) return;
-      if (priceRes.status === "fulfilled") setPriceInfo((old) => ({ ...old, ...unwrap(priceRes.value, {}) }));
+      if (priceRes.status === "fulfilled") setPriceInfo((old) => ({ ...old, ...unwrap(priceRes.value, {}), symbol }));
       if (depthRes.status === "fulfilled") setBook(normalizeDepth(unwrap(depthRes.value, {})));
       if (tradesRes.status === "fulfilled") setTrades(listOf(tradesRes.value).map(normalizeTrade).slice(0, 24));
       if (klineRes.status === "fulfilled") setKlines(normalizeKlineList(klineRes.value));
@@ -469,14 +485,14 @@ export default function Perpetual() {
       setTrades((old) => [...rows.map(normalizeTrade), ...old].filter((item) => item.price > 0).slice(0, 24));
       const latest = normalizeTrade(rows[0] || {});
       if (latest.price > 0) {
-        setPriceInfo((old) => ({ ...old, lastPrice: latest.price, markPrice: latest.price, indexPrice: latest.price }));
+        setPriceInfo((old) => ({ ...old, symbol, lastPrice: latest.price, markPrice: latest.price, indexPrice: latest.price }));
       }
     });
     const offTradeBase = publicWS.on("perpetual_trade", (data) => {
       const latest = normalizeTrade(data);
       if (latest.price <= 0) return;
       setTrades((old) => [latest, ...old].slice(0, 24));
-      setPriceInfo((old) => ({ ...old, lastPrice: latest.price, markPrice: latest.price, indexPrice: latest.price }));
+      setPriceInfo((old) => ({ ...old, symbol, lastPrice: latest.price, markPrice: latest.price, indexPrice: latest.price }));
     });
     const offPrivate = privateWS.on("perpetual_order_update", () => loadUserData());
 
@@ -899,7 +915,7 @@ export default function Perpetual() {
                   {errors.price && <span className="text-red-400">{errors.price}</span>}
                 </span>
                 <div className={`mt-1 flex h-10 items-center rounded-lg border px-3 ${orderType === "market" ? "border-[#475569] bg-slate-200/15 text-slate-300" : "border-[#243244] bg-[#0d1422] text-slate-100"}`}>
-                  <input disabled={orderType === "market"} value={orderType === "market" ? "最优市价" : price} onChange={(e) => setPrice(e.target.value)} placeholder={fmt(priceInfo.markPrice, contract.pricePrecision)} className="min-w-0 flex-1 bg-transparent outline-none disabled:cursor-not-allowed" />
+                  <input disabled={orderType === "market"} value={orderType === "market" ? "最优市价" : price} onChange={(e) => { setPriceTouched(true); setPrice(e.target.value); }} placeholder={fmt(referenceOrderPrice, contract.pricePrecision)} className="min-w-0 flex-1 bg-transparent outline-none disabled:cursor-not-allowed" />
                   <span className="ml-2 text-slate-500">USDT</span>
                 </div>
               </label>
