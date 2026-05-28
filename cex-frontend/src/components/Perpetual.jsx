@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CandlestickSeries, createChart, HistogramSeries } from "lightweight-charts";
 import { FiAlertTriangle, FiInfo, FiPlus, FiX } from "react-icons/fi";
 import perpetualApi from "@/js/api/perpetualApi";
+import userBalanceApi from "@/js/api/userBalanceApi";
 import { privateWS, publicWS } from "@/js/websocket/wsManager";
 
 const PERIODS = [
@@ -309,6 +310,7 @@ export default function Perpetual() {
   });
   const [fundingRate, setFundingRate] = useState(0);
   const [account, setAccount] = useState({ availableMargin: 0, balance: 0 });
+  const [spotBalances, setSpotBalances] = useState([]);
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [transferDirection, setTransferDirection] = useState("in");
   const [transferAmount, setTransferAmount] = useState("");
@@ -336,6 +338,12 @@ export default function Perpetual() {
   );
 
   const availableMargin = pick(account, ["availableMargin", "AvailableMargin", "available", "balance"], 0);
+  const settleCoin = contract.settleCoin || contract.quoteCoin || "USDT";
+  const spotSettleBalance =
+    spotBalances.find((item) => String(item.symbol || item.Symbol || item.coinCode || "").toUpperCase() === settleCoin) ||
+    {};
+  const spotAvailable = pick(spotSettleBalance, ["available", "Available"], 0);
+  const transferAvailable = transferDirection === "in" ? spotAvailable : availableMargin;
   const referenceOrderPrice =
     priceInfo.symbol === symbol ? num(priceInfo.markPrice || priceInfo.lastPrice || priceInfo.indexPrice, 0) : 0;
   const effectivePrice = orderType === "market" ? referenceOrderPrice : num(price);
@@ -364,6 +372,11 @@ export default function Perpetual() {
     setShowTransferModal(true);
   };
 
+  const fillTransferPercent = (percent) => {
+    const nextAmount = Math.max(transferAvailable, 0) * percent;
+    setTransferAmount(nextAmount > 0 ? nextAmount.toFixed(2) : "");
+  };
+
   const transferMargin = async () => {
     const nextAmount = num(transferAmount);
     if (transferLoading) return;
@@ -371,10 +384,14 @@ export default function Perpetual() {
       showToast(`请输入划${transferDirection === "in" ? "入" : "出"}金额`);
       return;
     }
+    if (nextAmount > transferAvailable) {
+      showToast(`可划${transferDirection === "in" ? "入" : "出"}数量不足`);
+      return;
+    }
     try {
       setTransferLoading(true);
       const payload = {
-        settleCoin: contract.quoteCoin || "USDT",
+        settleCoin,
         amount: nextAmount,
       };
       const res =
@@ -395,13 +412,15 @@ export default function Perpetual() {
 
   const loadUserData = async () => {
     const params = { symbol };
-    const [accountRes, positionRes, openRes, historyRes] = await Promise.allSettled([
+    const [accountRes, balanceRes, positionRes, openRes, historyRes] = await Promise.allSettled([
       perpetualApi.getAccount({ skipErrorAlert: true }),
+      userBalanceApi.list(undefined, { skipErrorAlert: true }),
       perpetualApi.getPositions(params, { skipErrorAlert: true }),
       perpetualApi.getOpenOrders(params, { skipErrorAlert: true }),
       perpetualApi.getHistoryOrders(params, { skipErrorAlert: true }),
     ]);
     if (accountRes.status === "fulfilled") setAccount(unwrap(accountRes.value, {}));
+    if (balanceRes.status === "fulfilled") setSpotBalances(listOf(balanceRes.value));
     if (positionRes.status === "fulfilled") setPositions(listOf(positionRes.value).map(normalizePosition));
     if (openRes.status === "fulfilled") setOpenOrders(listOf(openRes.value).map(normalizeOrder));
     if (historyRes.status === "fulfilled") setHistoryOrders(listOf(historyRes.value).map(normalizeOrder));
@@ -1018,9 +1037,12 @@ export default function Perpetual() {
       </main>
       {showTransferModal && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/55 px-4">
-          <div className="w-full max-w-sm overflow-hidden rounded-lg border border-[#2f3b52] bg-[#101827] shadow-2xl">
+          <div className="w-full max-w-md overflow-hidden rounded-lg border border-[#2f3b52] bg-[#101827] shadow-2xl">
             <div className="flex h-12 items-center justify-between border-b border-[#243244] px-4">
-              <div className="text-sm font-semibold text-white">保证金划转</div>
+              <div>
+                <div className="text-sm font-semibold text-white">保证金划转</div>
+                <div className="mt-0.5 text-[11px] text-slate-500">现货账户与合约账户之间划转 {settleCoin}</div>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowTransferModal(false)}
@@ -1029,7 +1051,7 @@ export default function Perpetual() {
                 x
               </button>
             </div>
-            <div className="space-y-4 p-4 text-xs">
+            <div className="space-y-3 p-4 text-xs">
               <div className="grid grid-cols-2 gap-2 rounded-md border border-[#243244] bg-[#0d1422] p-1">
                 {[
                   ["in", "划入"],
@@ -1052,52 +1074,62 @@ export default function Perpetual() {
                   </button>
                 ))}
               </div>
-              <div className="rounded-md border border-[#243244] bg-[#0d1422]/80 p-3 text-slate-400">
-                <div className="flex justify-between">
-                  <span>从</span>
-                  <span className="text-slate-200">
-                    {transferDirection === "in" ? "现货账户" : "合约账户"}
-                  </span>
+
+              <div className="rounded-lg border border-[#243244] bg-[#0d1422]/80 p-3">
+                <div className="flex items-center justify-between text-slate-400">
+                  <span>{transferDirection === "in" ? "现货账户" : "合约账户"}</span>
+                  <span className="text-slate-500">→</span>
+                  <span>{transferDirection === "in" ? "合约账户" : "现货账户"}</span>
                 </div>
-                <div className="mt-2 flex justify-between">
-                  <span>到</span>
-                  <span className="text-slate-200">
-                    {transferDirection === "in" ? "合约账户" : "现货账户"}
-                  </span>
-                </div>
-                <div className="mt-2 flex justify-between">
-                  <span>合约可用</span>
-                  <span className="text-white">{fmt(availableMargin, 2)} USDT</span>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <div className={`rounded-md border px-3 py-2 ${transferDirection === "in" ? "border-green-500/30 bg-green-500/10" : "border-[#243244] bg-[#0b1220]"}`}>
+                    <div className="text-[11px] text-slate-500">可划入</div>
+                    <div className="mt-1 truncate text-sm font-semibold text-white" title={`${fmt(spotAvailable, 2)} ${settleCoin}`}>
+                      {fmt(spotAvailable, 2)} <span className="text-xs font-normal text-slate-500">{settleCoin}</span>
+                    </div>
+                  </div>
+                  <div className={`rounded-md border px-3 py-2 ${transferDirection === "out" ? "border-green-500/30 bg-green-500/10" : "border-[#243244] bg-[#0b1220]"}`}>
+                    <div className="text-[11px] text-slate-500">可划出</div>
+                    <div className="mt-1 truncate text-sm font-semibold text-white" title={`${fmt(availableMargin, 2)} ${settleCoin}`}>
+                      {fmt(availableMargin, 2)} <span className="text-xs font-normal text-slate-500">{settleCoin}</span>
+                    </div>
+                  </div>
                 </div>
               </div>
+
               <div>
                 <div className="mb-1 flex items-center justify-between text-xs">
-                  <span className="text-slate-400">数量</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      transferDirection === "out" &&
-                      setTransferAmount(String(Math.max(availableMargin, 0)))
-                    }
-                    className={`text-green-300 ${
-                      transferDirection === "out" ? "" : "pointer-events-none opacity-0"
-                    }`}
-                  >
-                    全部
-                  </button>
+                  <span className="text-slate-400">划转数量</span>
+                  <span className="text-slate-500">
+                    当前最多 {fmt(transferAvailable, 2)} {settleCoin}
+                  </span>
                 </div>
                 <div className="relative">
                   <input
                     type="number"
                     min="0"
+                    max={Math.max(transferAvailable, 0)}
                     value={transferAmount}
                     onChange={(event) => setTransferAmount(event.target.value)}
                     placeholder={`请输入划${transferDirection === "in" ? "入" : "出"}金额`}
-                    className="h-10 w-full rounded-md border border-[#243244] bg-[#0b1220] px-3 pr-14 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-green-400/60"
+                    className="h-10 w-full rounded-md border border-[#243244] bg-[#0b1220] px-3 pr-16 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-green-400/60"
                   />
                   <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-500">
-                    USDT
+                    {settleCoin}
                   </span>
+                </div>
+                <div className="mt-2 grid grid-cols-4 gap-2">
+                  {[0.25, 0.5, 0.75, 1].map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => fillTransferPercent(item)}
+                      disabled={transferAvailable <= 0}
+                      className="h-8 rounded-md border border-[#243244] bg-[#111a2b] text-slate-300 transition hover:border-green-500/40 hover:bg-green-500/10 hover:text-green-300 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      {Math.round(item * 100)}%
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>
@@ -1112,7 +1144,7 @@ export default function Perpetual() {
               <button
                 type="button"
                 onClick={transferMargin}
-                disabled={transferLoading}
+                disabled={transferLoading || num(transferAmount) <= 0 || num(transferAmount) > transferAvailable}
                 className="rounded-md bg-green-500 px-4 py-2 text-xs font-semibold text-white transition hover:bg-green-400 disabled:cursor-not-allowed disabled:bg-slate-600"
               >
                 {transferLoading ? "处理中" : transferDirection === "in" ? "确认划入" : "确认划出"}
