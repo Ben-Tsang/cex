@@ -899,7 +899,7 @@ export default function Perpetual() {
                     className="inline-flex h-6 items-center gap-1 rounded-md border border-green-500/30 bg-green-500/10 px-2 text-[11px] text-green-300 transition hover:bg-green-500/20"
                   >
                     <FiPlus className="h-3 w-3" />
-                    划入
+                    划转
                   </button>
                   </div>
                 </div>
@@ -1039,10 +1039,7 @@ export default function Perpetual() {
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/55 px-4">
           <div className="w-full max-w-md overflow-hidden rounded-lg border border-[#2f3b52] bg-[#101827] shadow-2xl">
             <div className="flex h-12 items-center justify-between border-b border-[#243244] px-4">
-              <div>
-                <div className="text-sm font-semibold text-white">保证金划转</div>
-                <div className="mt-0.5 text-[11px] text-slate-500">现货账户与合约账户之间划转 {settleCoin}</div>
-              </div>
+              <div className="text-sm font-semibold text-white">保证金划转</div>
               <button
                 type="button"
                 onClick={() => setShowTransferModal(false)}
@@ -1076,22 +1073,28 @@ export default function Perpetual() {
               </div>
 
               <div className="rounded-lg border border-[#243244] bg-[#0d1422]/80 p-3">
-                <div className="flex items-center justify-between text-slate-400">
-                  <span>{transferDirection === "in" ? "现货账户" : "合约账户"}</span>
-                  <span className="text-slate-500">→</span>
-                  <span>{transferDirection === "in" ? "合约账户" : "现货账户"}</span>
-                </div>
-                <div className="mt-3 grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-[1fr_auto_1fr] items-stretch gap-2">
                   <div className={`rounded-md border px-3 py-2 ${transferDirection === "in" ? "border-green-500/30 bg-green-500/10" : "border-[#243244] bg-[#0b1220]"}`}>
-                    <div className="text-[11px] text-slate-500">可划入</div>
-                    <div className="mt-1 truncate text-sm font-semibold text-white" title={`${fmt(spotAvailable, 2)} ${settleCoin}`}>
-                      {fmt(spotAvailable, 2)} <span className="text-xs font-normal text-slate-500">{settleCoin}</span>
+                    <div className="text-[11px] text-slate-400">
+                      {transferDirection === "in" ? "现货账户" : "合约账户"}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">
+                      {transferDirection === "in" ? "可划入" : "可划出"}
+                    </div>
+                    <div className="mt-1 truncate text-sm font-semibold text-white" title={`${fmt(transferDirection === "in" ? spotAvailable : availableMargin, 2)} ${settleCoin}`}>
+                      {fmt(transferDirection === "in" ? spotAvailable : availableMargin, 2)} <span className="text-xs font-normal text-slate-500">{settleCoin}</span>
                     </div>
                   </div>
+                  <div className="flex items-center text-slate-500">→</div>
                   <div className={`rounded-md border px-3 py-2 ${transferDirection === "out" ? "border-green-500/30 bg-green-500/10" : "border-[#243244] bg-[#0b1220]"}`}>
-                    <div className="text-[11px] text-slate-500">可划出</div>
-                    <div className="mt-1 truncate text-sm font-semibold text-white" title={`${fmt(availableMargin, 2)} ${settleCoin}`}>
-                      {fmt(availableMargin, 2)} <span className="text-xs font-normal text-slate-500">{settleCoin}</span>
+                    <div className="text-[11px] text-slate-400">
+                      {transferDirection === "in" ? "合约账户" : "现货账户"}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">
+                      {transferDirection === "in" ? "可划出" : "可划入"}
+                    </div>
+                    <div className="mt-1 truncate text-sm font-semibold text-white" title={`${fmt(transferDirection === "in" ? availableMargin : spotAvailable, 2)} ${settleCoin}`}>
+                      {fmt(transferDirection === "in" ? availableMargin : spotAvailable, 2)} <span className="text-xs font-normal text-slate-500">{settleCoin}</span>
                     </div>
                   </div>
                 </div>
