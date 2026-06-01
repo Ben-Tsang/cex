@@ -1,6 +1,7 @@
 package main
 
 import (
+	perpetualKline "cex_backend/internal/biz/perpetual/service/kline"
 	"cex_backend/internal/biz/spot/service/kline"
 	"cex_backend/internal/engine/core"
 	perpetualEngine "cex_backend/internal/engine/core/perpetual"
@@ -99,11 +100,11 @@ func initMarketRuntime(svc *Services, wsManager *wsCore.Manager, gormDB *gorm.DB
 		core.InitOrderBooks(symbols)
 	}
 
+	perpetualSymbols := make([]string, 0)
 	contracts, err := svc.PerpetualContract.ListEnabled()
 	if err != nil {
 		logger.L.Warn("加载永续合约交易对失败，跳过永续订单簿预初始化", zap.Error(err))
 	} else {
-		perpetualSymbols := make([]string, 0, len(contracts))
 		for _, contract := range contracts {
 			if contract.Symbol != "" {
 				perpetualSymbols = append(perpetualSymbols, contract.Symbol)
@@ -113,6 +114,7 @@ func initMarketRuntime(svc *Services, wsManager *wsCore.Manager, gormDB *gorm.DB
 	}
 
 	kline.InitKlineSystem(svc.Pair, wsManager)
+	perpetualKline.InitKlineSystem(perpetualSymbols, wsManager)
 	svc.Simulate.Start()
 	svc.PerpetualSimulate.Start()
 	core.LoadOpenOrdersToOrderBook(gormDB)

@@ -66,24 +66,29 @@ func (e *SpotMatchingEngine) SubmitOrder(order *engineModel.Order) (*engineModel
 
 	book := e.GetOrderBook(order.Symbol)
 	result := &engineModel.SubmitResult{Order: order}
+	isMarketOrder := order.Type == "market"
 
 	book.Lock()
 	switch order.Side {
 	case engineModel.BookSideBuy:
-		e.matchBuy(book, order, result)
+		e.matchBuy(book, order, result, isMarketOrder)
 	case engineModel.BookSideSell:
-		e.matchSell(book, order, result)
+		e.matchSell(book, order, result, isMarketOrder)
 	default:
 		book.Unlock()
 		return nil, errors.New("unsupported spot order side")
 	}
 
 	if order.Amount-order.DealAmount > common.AmountEps {
-		order.Status = engineModel.OrderStatusWaiting
-		if order.DealAmount > common.AmountEps {
-			order.Status = engineModel.OrderStatusPartial
+		if isMarketOrder {
+			order.Status = engineModel.OrderStatusCanceled
+		} else {
+			order.Status = engineModel.OrderStatusWaiting
+			if order.DealAmount > common.AmountEps {
+				order.Status = engineModel.OrderStatusPartial
+			}
+			book.AddOrderNoLock(order)
 		}
-		book.AddOrderNoLock(order)
 	} else {
 		order.Status = engineModel.OrderStatusCompleted
 	}
@@ -107,20 +112,20 @@ func (e *SpotMatchingEngine) CancelOrder(order *engineModel.Order) (*engineModel
 	return order, nil
 }
 
-func (e *SpotMatchingEngine) matchBuy(book *OrderBook, taker *engineModel.Order, result *engineModel.SubmitResult) {
+func (e *SpotMatchingEngine) matchBuy(book *OrderBook, taker *engineModel.Order, result *engineModel.SubmitResult, market bool) {
 	for taker.Amount-taker.DealAmount > common.AmountEps {
 		maker := book.BestSellNoLock()
-		if maker == nil || maker.Price > taker.Price {
+		if maker == nil || (!market && maker.Price > taker.Price) {
 			break
 		}
 		e.fill(book, taker, maker, result, true)
 	}
 }
 
-func (e *SpotMatchingEngine) matchSell(book *OrderBook, taker *engineModel.Order, result *engineModel.SubmitResult) {
+func (e *SpotMatchingEngine) matchSell(book *OrderBook, taker *engineModel.Order, result *engineModel.SubmitResult, market bool) {
 	for taker.Amount-taker.DealAmount > common.AmountEps {
 		maker := book.BestBuyNoLock()
-		if maker == nil || maker.Price < taker.Price {
+		if maker == nil || (!market && maker.Price < taker.Price) {
 			break
 		}
 		e.fill(book, taker, maker, result, false)

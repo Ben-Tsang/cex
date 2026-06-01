@@ -7,17 +7,18 @@ import (
 	"gorm.io/gorm"
 )
 
-// PerpetualPositionRepo 璐熻矗姘哥画鍚堢害鎸佷粨琛ㄧ殑鏁版嵁璁块棶銆?// 璇ヨ〃璁板綍鐢ㄦ埛鍦ㄦ煇涓悎绾︽柟鍚戜笂鐨勫綋鍓嶄粨浣嶃€佸紑浠撳潎浠枫€佷繚璇侀噾銆佹湭瀹炵幇鐩堜簭鍜屽己骞充环銆?
+// PerpetualPositionRepo 负责永续合约持仓表的数据访问。
+// 该表记录用户在某个合约方向上的当前仓位、开仓均价、保证金、未实现盈亏和强平价。
 type PerpetualPositionRepo struct {
 	db *gorm.DB
 }
 
-// NewPerpetualPositionRepo 鍒涘缓姘哥画鍚堢害鎸佷粨浠撳簱銆?
+// NewPerpetualPositionRepo 创建永续合约持仓仓库。
 func NewPerpetualPositionRepo(db *gorm.DB) *PerpetualPositionRepo {
 	return &PerpetualPositionRepo{db: db}
 }
 
-// DB 杩斿洖褰撳墠浠撳簱浣跨敤鐨勬暟鎹簱杩炴帴锛屼緵闇€瑕佷簨鍔＄粍鍚堢殑涓氬姟鏈嶅姟浣跨敤銆?
+// DB 返回当前仓库使用的数据库连接，供需要事务组合的业务服务使用。
 func (r *PerpetualPositionRepo) DB() *gorm.DB {
 	return r.db
 }
@@ -53,7 +54,7 @@ func (r *PerpetualPositionRepo) Save(position *model.PerpetualPosition) error {
 	return r.db.Save(position).Error
 }
 
-// ListByUser 鏌ヨ鐢ㄦ埛鎸佷粨鍒楄〃锛屽彲鎸変氦鏄撳杩囨护銆?
+// ListByUser 查询用户持仓列表，可按交易对过滤。
 func (r *PerpetualPositionRepo) ListByUser(userID uint64, symbol string) ([]model.PerpetualPosition, error) {
 	db := r.db.Where("user_id = ? AND amount > ?", userID, 0)
 	if symbol != "" {
@@ -64,14 +65,15 @@ func (r *PerpetualPositionRepo) ListByUser(userID uint64, symbol string) ([]mode
 	return list, err
 }
 
-// GetOne 鏌ヨ鐢ㄦ埛鍦ㄦ寚瀹氫氦鏄撳鍜屾柟鍚戜笂鐨勫崟涓寔浠撱€?
+// GetOne 查询用户在指定交易对和方向上的单个持仓。
 func (r *PerpetualPositionRepo) GetOne(userID uint64, symbol string, side model.PerpetualPositionSide) (*model.PerpetualPosition, error) {
 	var position model.PerpetualPosition
 	err := r.db.Where("user_id = ? AND symbol = ? AND position_side = ?", userID, symbol, side).First(&position).Error
 	return &position, err
 }
 
-// GetOneTx 鍦ㄤ簨鍔′腑鏌ヨ鐢ㄦ埛鎸囧畾浜ゆ槗瀵瑰拰鏂瑰悜鐨勬寔浠撱€?// 甯備环鎴愪氦銆佸钩浠撳拰寮哄钩閮介渶瑕佸湪鍚屼竴浜嬪姟鍐呰鍙栧苟鏇存柊鎸佷粨锛岄伩鍏嶅苟鍙戜笅浠撲綅鏁伴噺涓嶄竴鑷淬€?
+// GetOneTx 在事务中查询用户指定交易对和方向的持仓。
+// 市价成交、平仓和强平都需要在同一事务内读取并更新持仓，避免并发下仓位数量不一致。
 func (r *PerpetualPositionRepo) GetOneTx(tx *gorm.DB, userID uint64, symbol string, side model.PerpetualPositionSide) (*model.PerpetualPosition, error) {
 	var position model.PerpetualPosition
 	err := tx.Where("user_id = ? AND symbol = ? AND position_side = ?", userID, symbol, side).First(&position).Error
@@ -81,7 +83,19 @@ func (r *PerpetualPositionRepo) GetOneTx(tx *gorm.DB, userID uint64, symbol stri
 	return &position, err
 }
 
-// SaveTx 鍦ㄤ簨鍔′腑淇濆瓨鎸佷粨鍙樺寲銆?// 鎾悎鎴愪氦銆佸钩浠撱€佸己骞冲拰璧勯噾璐圭粨绠楅兘闇€瑕佷笌璐︽埛璧勯噾鍙樺寲淇濇寔鍚屼竴浜嬪姟銆?
+// SaveTx 在事务中保存持仓变化。
+// 撮合成交、平仓、强平和资金费结算都需要与账户资金变化保持同一事务。
 func (r *PerpetualPositionRepo) SaveTx(tx *gorm.DB, position *model.PerpetualPosition) error {
 	return tx.Save(position).Error
+}
+
+// DeleteTx 在事务中物理删除持仓记录。
+// 仓位被全部平掉后应删除该记录（主流做法），保持持仓表干净。
+// 必须用 Unscoped 硬删除：持仓表在 (user_id, symbol, position_side) 上有唯一索引，
+// 软删除会保留物理行，导致同方向再次开仓时插入冲突。
+func (r *PerpetualPositionRepo) DeleteTx(tx *gorm.DB, position *model.PerpetualPosition) error {
+	if position == nil || position.ID == 0 {
+		return nil
+	}
+	return tx.Unscoped().Delete(position).Error
 }

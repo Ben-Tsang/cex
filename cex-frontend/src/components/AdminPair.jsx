@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { FiX } from "react-icons/fi";
 import pairApi from "@/js/api/pairApi";
 import coinApi from "@/js/api/coinApi";
 import perpetualApi from "@/js/api/perpetualApi";
@@ -121,6 +122,20 @@ function getStatusClass(status) {
     : "bg-slate-500/10 text-slate-300 border border-slate-500/20";
 }
 
+function RequiredLabel({ children }) {
+  return (
+    <label className="mb-2 block text-sm text-slate-300">
+      {children}
+      <span className="ml-1 text-red-400">*</span>
+    </label>
+  );
+}
+
+function FieldError({ children }) {
+  if (!children) return null;
+  return <div className="mt-1 text-xs text-red-300">{children}</div>;
+}
+
 export default function AdminPair() {
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -140,6 +155,8 @@ export default function AdminPair() {
   const [searchKeyword, setSearchKeyword] = useState(keyword);
 
   const [formData, setFormData] = useState(DEFAULT_FORM);
+  const [pairFormErrors, setPairFormErrors] = useState({});
+  const [contractFormErrors, setContractFormErrors] = useState({});
 
   const [editVisible, setEditVisible] = useState(false);
   const [editForm, setEditForm] = useState(DEFAULT_FORM);
@@ -191,6 +208,8 @@ export default function AdminPair() {
 
   const handleInputChange = (setter) => (e) => {
     const { name, value, type } = e.target;
+    setPairFormErrors((prev) => ({ ...prev, [name]: "" }));
+    setContractFormErrors((prev) => ({ ...prev, [name]: "" }));
     setter((prev) => ({
       ...prev,
       [name]: type === "number" ? Number(value) : value,
@@ -288,13 +307,21 @@ export default function AdminPair() {
   const validatePairForm = (data, isEdit = false) => {
     const base = data.baseCoin?.trim().toUpperCase();
     const quote = data.quoteCoin?.trim().toUpperCase();
+    const errors = {};
 
     if (!base || !quote) {
+      if (!base) errors.baseCoin = "请选择交易币";
+      if (!quote) errors.quoteCoin = "请选择计价币";
+      setPairFormErrors(errors);
       showToast("请选择交易币和计价币", "error");
       return false;
     }
 
     if (base === quote) {
+      setPairFormErrors({
+        baseCoin: "交易币和计价币不能相同",
+        quoteCoin: "交易币和计价币不能相同",
+      });
       showToast("交易币和计价币不能相同", "error");
       return false;
     }
@@ -303,16 +330,25 @@ export default function AdminPair() {
       (c) => c.coinCode?.toUpperCase() === quote && c.isQuote,
     );
     if (!quoteCoin) {
+      setPairFormErrors({ quoteCoin: "请选择已开启计价币属性的币种" });
       showToast("仅允许开启了【是计价币】的币种作为计价币", "error");
       return false;
     }
 
     if (Number(data.pricePrecision) < 1 || Number(data.amountPrecision) < 1) {
+      setPairFormErrors({
+        pricePrecision: Number(data.pricePrecision) < 1 ? "价格精度不能小于 1" : "",
+        amountPrecision: Number(data.amountPrecision) < 1 ? "数量精度不能小于 1" : "",
+      });
       showToast("价格精度、数量精度不能小于 1", "error");
       return false;
     }
 
     if (Number(data.minAmount) <= 0 || Number(data.minTotal) <= 0) {
+      setPairFormErrors({
+        minAmount: Number(data.minAmount) <= 0 ? "最小下单数量必须大于 0" : "",
+        minTotal: Number(data.minTotal) <= 0 ? "最小交易额必须大于 0" : "",
+      });
       showToast("最小下单数量、最小交易额必须大于 0", "error");
       return false;
     }
@@ -324,11 +360,13 @@ export default function AdminPair() {
           m.quoteCoin?.toUpperCase() === quote,
       );
       if (exists) {
+        setPairFormErrors({ baseCoin: "该交易对已存在", quoteCoin: "该交易对已存在" });
         showToast("该交易对已存在", "error");
         return false;
       }
     }
 
+    setPairFormErrors({});
     return true;
   };
 
@@ -383,6 +421,32 @@ export default function AdminPair() {
     setEditForm(DEFAULT_FORM);
   };
 
+  const handleOpenCreatePair = () => {
+    setFormData(DEFAULT_FORM);
+    setPairFormErrors({});
+    setCreatePairVisible(true);
+  };
+
+  const handleCloseCreatePair = () => {
+    if (createLoading) return;
+    setCreatePairVisible(false);
+    setFormData(DEFAULT_FORM);
+    setPairFormErrors({});
+  };
+
+  const handleOpenCreateContract = () => {
+    setContractForm(DEFAULT_CONTRACT_FORM);
+    setContractFormErrors({});
+    setCreateContractVisible(true);
+  };
+
+  const handleCloseCreateContract = () => {
+    if (createLoading) return;
+    setCreateContractVisible(false);
+    setContractForm(DEFAULT_CONTRACT_FORM);
+    setContractFormErrors({});
+  };
+
   const handleCreatePair = async () => {
     if (!validatePairForm(formData, false)) return;
 
@@ -391,6 +455,7 @@ export default function AdminPair() {
       await pairApi.create(buildSubmitData(formData));
       showToast("创建成功");
       setFormData(DEFAULT_FORM);
+      setPairFormErrors({});
       setCreatePairVisible(false);
 
       if (pageNo !== 1) {
@@ -479,18 +544,28 @@ export default function AdminPair() {
     const base = contractForm.baseCoin?.trim().toUpperCase();
     const quote = contractForm.quoteCoin?.trim().toUpperCase();
     const settle = contractForm.settleCoin?.trim().toUpperCase();
+    const errors = {};
 
     if (!base || !quote || !settle) {
+      if (!base) errors.baseCoin = "请选择标的币";
+      if (!quote) errors.quoteCoin = "请选择计价币";
+      if (!settle) errors.settleCoin = "请选择保证金币种";
+      setContractFormErrors(errors);
       showToast("请选择标的币、计价币和保证金币种", "error");
       return;
     }
     if (base === quote) {
+      setContractFormErrors({
+        baseCoin: "标的币和计价币不能相同",
+        quoteCoin: "标的币和计价币不能相同",
+      });
       showToast("标的币和计价币不能相同", "error");
       return;
     }
 
     const symbol = `${base}${quote}`;
     if (contractList.some((item) => item.symbol === symbol)) {
+      setContractFormErrors({ baseCoin: "该永续合约已存在", quoteCoin: "该永续合约已存在" });
       showToast("该永续合约已存在", "error");
       return;
     }
@@ -499,6 +574,7 @@ export default function AdminPair() {
       await perpetualApi.createContract(buildContractSubmitData());
       showToast("创建成功");
       setContractForm(DEFAULT_CONTRACT_FORM);
+      setContractFormErrors({});
       setCreateContractVisible(false);
       loadContractList();
     } catch (err) {
@@ -546,20 +622,18 @@ export default function AdminPair() {
             </div>
             <button
               type="button"
-              onClick={() => setCreatePairVisible(false)}
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-lg leading-none text-slate-300 transition hover:bg-slate-700 hover:text-white"
+              onClick={handleCloseCreatePair}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-800 hover:text-white"
               aria-label="关闭弹窗"
             >
-              ×
+              <FiX />
             </button>
           </div>
 
           <div className="max-h-[calc(90vh-146px)] overflow-y-auto px-6 py-5">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <div>
-              <label className="mb-2 block text-sm text-slate-300">
-                交易币
-              </label>
+              <RequiredLabel>交易币</RequiredLabel>
               <select
                 name="baseCoin"
                 value={formData.baseCoin}
@@ -575,12 +649,11 @@ export default function AdminPair() {
                   </option>
                 ))}
               </select>
+              <FieldError>{pairFormErrors.baseCoin}</FieldError>
             </div>
 
             <div>
-              <label className="mb-2 block text-sm text-slate-300">
-                计价币
-              </label>
+              <RequiredLabel>计价币</RequiredLabel>
               <select
                 name="quoteCoin"
                 value={formData.quoteCoin}
@@ -596,6 +669,7 @@ export default function AdminPair() {
                   </option>
                 ))}
               </select>
+              <FieldError>{pairFormErrors.quoteCoin}</FieldError>
             </div>
 
             <div>
@@ -623,9 +697,7 @@ export default function AdminPair() {
             </div>
 
             <div>
-              <label className="mb-2 block text-sm text-slate-300">
-                价格精度
-              </label>
+              <RequiredLabel>价格精度</RequiredLabel>
               <input
                 type="number"
                 min="1"
@@ -634,12 +706,11 @@ export default function AdminPair() {
                 onChange={handleInputChange(setFormData)}
                 className="w-full rounded-xl border border-slate-700 bg-[#0f121b] px-3 py-2.5 text-white outline-none transition focus:border-blue-500"
               />
+              <FieldError>{pairFormErrors.pricePrecision}</FieldError>
             </div>
 
             <div>
-              <label className="mb-2 block text-sm text-slate-300">
-                数量精度
-              </label>
+              <RequiredLabel>数量精度</RequiredLabel>
               <input
                 type="number"
                 min="1"
@@ -648,12 +719,11 @@ export default function AdminPair() {
                 onChange={handleInputChange(setFormData)}
                 className="w-full rounded-xl border border-slate-700 bg-[#0f121b] px-3 py-2.5 text-white outline-none transition focus:border-blue-500"
               />
+              <FieldError>{pairFormErrors.amountPrecision}</FieldError>
             </div>
 
             <div>
-              <label className="mb-2 block text-sm text-slate-300">
-                最小下单数量
-              </label>
+              <RequiredLabel>最小下单数量</RequiredLabel>
               <input
                 type="number"
                 step="any"
@@ -663,12 +733,11 @@ export default function AdminPair() {
                 onChange={handleInputChange(setFormData)}
                 className="w-full rounded-xl border border-slate-700 bg-[#0f121b] px-3 py-2.5 text-white outline-none transition focus:border-blue-500"
               />
+              <FieldError>{pairFormErrors.minAmount}</FieldError>
             </div>
 
             <div>
-              <label className="mb-2 block text-sm text-slate-300">
-                最小交易额
-              </label>
+              <RequiredLabel>最小交易额</RequiredLabel>
               <input
                 type="number"
                 step="any"
@@ -678,6 +747,7 @@ export default function AdminPair() {
                 onChange={handleInputChange(setFormData)}
                 className="w-full rounded-xl border border-slate-700 bg-[#0f121b] px-3 py-2.5 text-white outline-none transition focus:border-blue-500"
               />
+              <FieldError>{pairFormErrors.minTotal}</FieldError>
             </div>
 
             <div>
@@ -697,7 +767,10 @@ export default function AdminPair() {
           </div>
           <div className="flex justify-end gap-3 border-t border-slate-800 px-6 py-4">
             <button
-              onClick={() => setFormData(DEFAULT_FORM)}
+              onClick={() => {
+                setFormData(DEFAULT_FORM);
+                setPairFormErrors({});
+              }}
               disabled={createLoading}
               className="rounded-xl border border-slate-700 bg-slate-800 px-6 py-2.5 text-sm font-medium text-slate-200 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
@@ -740,7 +813,7 @@ export default function AdminPair() {
               </button>
               <button
                 type="button"
-                onClick={() => setCreatePairVisible(true)}
+                onClick={handleOpenCreatePair}
                 className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-700"
               >
                 新增
@@ -808,7 +881,7 @@ export default function AdminPair() {
                           </div>
                           <button
                             type="button"
-                            onClick={() => setCreatePairVisible(true)}
+                            onClick={handleOpenCreatePair}
                             className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700"
                           >
                             新增
@@ -928,10 +1001,11 @@ export default function AdminPair() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setCreateContractVisible(false)}
-                  className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-300 transition hover:bg-slate-700"
+                  onClick={handleCloseCreateContract}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                  aria-label="关闭弹窗"
                 >
-                  关闭
+                  <FiX />
                 </button>
               </div>
 
@@ -942,7 +1016,7 @@ export default function AdminPair() {
                   ["settleCoin", "保证金币种", "select-settle"],
                 ].map(([name, label, type]) => (
                   <div key={name}>
-                    <label className="mb-2 block text-sm text-slate-300">{label}</label>
+                    <RequiredLabel>{label}</RequiredLabel>
                     <select
                       name={name}
                       value={contractForm[name]}
@@ -956,6 +1030,7 @@ export default function AdminPair() {
                         </option>
                       ))}
                     </select>
+                    <FieldError>{contractFormErrors[name]}</FieldError>
                   </div>
                 ))}
 
@@ -980,7 +1055,7 @@ export default function AdminPair() {
                   ["fundingIntervalHours", "资金费周期(小时)", 1],
                 ].map(([name, label, step]) => (
                   <div key={name}>
-                    <label className="mb-2 block text-sm text-slate-300">{label}</label>
+                    <RequiredLabel>{label}</RequiredLabel>
                     <input
                       type="number"
                       step={step}
@@ -990,6 +1065,7 @@ export default function AdminPair() {
                       onChange={handleInputChange(setContractForm)}
                       className="w-full rounded-xl border border-slate-700 bg-[#0f121b] px-3 py-2.5 text-white outline-none transition focus:border-blue-500"
                     />
+                    <FieldError>{contractFormErrors[name]}</FieldError>
                   </div>
                 ))}
 
@@ -1011,13 +1087,18 @@ export default function AdminPair() {
                 <button
                   type="button"
                   onClick={handleCreateContract}
+                  disabled={createLoading}
                   className="rounded-xl bg-blue-600 px-6 py-2.5 text-sm font-medium text-white transition hover:bg-blue-700"
                 >
-                  创建永续合约
+                  {createLoading ? "创建中..." : "创建"}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setContractForm(DEFAULT_CONTRACT_FORM)}
+                  onClick={() => {
+                    setContractForm(DEFAULT_CONTRACT_FORM);
+                    setContractFormErrors({});
+                  }}
+                  disabled={createLoading}
                   className="rounded-xl border border-slate-700 bg-slate-800 px-6 py-2.5 text-sm font-medium text-slate-200 transition hover:bg-slate-700"
                 >
                   重置
@@ -1037,7 +1118,7 @@ export default function AdminPair() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setCreateContractVisible(true)}
+                  onClick={handleOpenCreateContract}
                   className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700"
                 >
                   新增永续合约
@@ -1097,7 +1178,7 @@ export default function AdminPair() {
                               </div>
                               <button
                                 type="button"
-                                onClick={() => setCreateContractVisible(true)}
+                                onClick={handleOpenCreateContract}
                                 className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700"
                               >
                                 新增永续合约

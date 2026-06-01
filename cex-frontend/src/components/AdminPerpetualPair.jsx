@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { FiX } from "react-icons/fi";
 import coinApi from "@/js/api/coinApi";
 import perpetualApi from "@/js/api/perpetualApi";
 
@@ -76,12 +77,27 @@ function getStatusClass(status) {
     : "bg-slate-500/10 text-slate-300 border border-slate-500/20";
 }
 
+function RequiredLabel({ children }) {
+  return (
+    <label className="mb-2 block text-sm text-slate-300">
+      {children}
+      <span className="ml-1 text-red-400">*</span>
+    </label>
+  );
+}
+
+function FieldError({ children }) {
+  if (!children) return null;
+  return <div className="mt-1 text-xs text-red-300">{children}</div>;
+}
+
 function ContractFormFields({
   form,
   setForm,
   coinOptions,
   quoteCoinOptions,
   handleInputChange,
+  errors = {},
 }) {
   return (
     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -91,7 +107,7 @@ function ContractFormFields({
         ["settleCoin", "保证金币种", "select-settle"],
       ].map(([name, label, type]) => (
         <div key={name}>
-          <label className="mb-2 block text-sm text-slate-300">{label}</label>
+          <RequiredLabel>{label}</RequiredLabel>
           <select
             name={name}
             value={form[name]}
@@ -104,6 +120,7 @@ function ContractFormFields({
               </option>
             ))}
           </select>
+          <FieldError>{errors[name]}</FieldError>
         </div>
       ))}
 
@@ -137,7 +154,7 @@ function ContractFormFields({
         ["fundingIntervalHours", "资金费周期(小时)", 1],
       ].map(([name, label, step]) => (
         <div key={name}>
-          <label className="mb-2 block text-sm text-slate-300">{label}</label>
+          <RequiredLabel>{label}</RequiredLabel>
           <input
             type="number"
             step={step}
@@ -147,6 +164,7 @@ function ContractFormFields({
             onChange={handleInputChange(setForm)}
             className="w-full rounded-xl border border-slate-700 bg-[#0f121b] px-3 py-2.5 text-white outline-none transition focus:border-blue-500"
           />
+          <FieldError>{errors[name]}</FieldError>
         </div>
       ))}
 
@@ -172,6 +190,7 @@ export default function AdminPerpetualPair() {
   const [total, setTotal] = useState(0);
   const [contractForm, setContractForm] = useState(DEFAULT_CONTRACT_FORM);
   const [editForm, setEditForm] = useState(DEFAULT_CONTRACT_FORM);
+  const [contractFormErrors, setContractFormErrors] = useState({});
   const [createVisible, setCreateVisible] = useState(false);
   const [editVisible, setEditVisible] = useState(false);
   const [searchKeyword, setSearchKeyword] = useState("");
@@ -196,6 +215,7 @@ export default function AdminPerpetualPair() {
 
   const handleInputChange = (setter) => (e) => {
     const { name, value, type } = e.target;
+    setContractFormErrors((prev) => ({ ...prev, [name]: "" }));
     setter((prev) => ({
       ...prev,
       [name]: type === "number" ? Number(value) : value,
@@ -355,12 +375,21 @@ export default function AdminPerpetualPair() {
     const base = form.baseCoin?.trim().toUpperCase();
     const quote = form.quoteCoin?.trim().toUpperCase();
     const settle = form.settleCoin?.trim().toUpperCase();
+    const errors = {};
 
     if (!base || !quote || !settle) {
+      if (!base) errors.baseCoin = "请选择标的币";
+      if (!quote) errors.quoteCoin = "请选择计价币";
+      if (!settle) errors.settleCoin = "请选择保证金币种";
+      setContractFormErrors(errors);
       showToast("请选择标的币、计价币和保证金币种", "error");
       return false;
     }
     if (base === quote) {
+      setContractFormErrors({
+        baseCoin: "标的币和计价币不能相同",
+        quoteCoin: "标的币和计价币不能相同",
+      });
       showToast("标的币和计价币不能相同", "error");
       return false;
     }
@@ -370,9 +399,14 @@ export default function AdminPerpetualPair() {
         (item) => item.symbol === symbol && String(item.id) !== String(currentId),
       )
     ) {
+      setContractFormErrors({
+        baseCoin: "该永续合约已存在",
+        quoteCoin: "该永续合约已存在",
+      });
       showToast("该永续合约已存在", "error");
       return false;
     }
+    setContractFormErrors({});
     return true;
   };
 
@@ -384,6 +418,7 @@ export default function AdminPerpetualPair() {
       await perpetualApi.createContract(buildContractSubmitData(contractForm));
       setCreateVisible(false);
       setContractForm(DEFAULT_CONTRACT_FORM);
+      setContractFormErrors({});
       await loadContractList();
       showToast("创建成功");
     } catch (err) {
@@ -396,12 +431,27 @@ export default function AdminPerpetualPair() {
 
   const handleOpenEdit = (item) => {
     setEditForm({ ...DEFAULT_CONTRACT_FORM, ...item });
+    setContractFormErrors({});
     setEditVisible(true);
   };
 
   const handleCloseEdit = () => {
     setEditVisible(false);
     setEditForm(DEFAULT_CONTRACT_FORM);
+    setContractFormErrors({});
+  };
+
+  const handleOpenCreate = () => {
+    setContractForm(DEFAULT_CONTRACT_FORM);
+    setContractFormErrors({});
+    setCreateVisible(true);
+  };
+
+  const handleCloseCreate = () => {
+    if (createLoading) return;
+    setCreateVisible(false);
+    setContractForm(DEFAULT_CONTRACT_FORM);
+    setContractFormErrors({});
   };
 
   const handleUpdateContract = async () => {
@@ -480,7 +530,7 @@ export default function AdminPerpetualPair() {
               </button>
               <button
                 type="button"
-                onClick={() => setCreateVisible(true)}
+                onClick={handleOpenCreate}
                 className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-700"
               >
                 新增
@@ -545,7 +595,7 @@ export default function AdminPerpetualPair() {
                           {!searchKeyword ? (
                             <button
                               type="button"
-                              onClick={() => setCreateVisible(true)}
+                              onClick={handleOpenCreate}
                               className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700"
                             >
                               新增
@@ -674,11 +724,11 @@ export default function AdminPerpetualPair() {
               </div>
               <button
                 type="button"
-                onClick={() => setCreateVisible(false)}
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-lg leading-none text-slate-300 transition hover:bg-slate-700 hover:text-white"
+                onClick={handleCloseCreate}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-800 hover:text-white"
                 aria-label="关闭弹窗"
               >
-                ×
+                <FiX />
               </button>
             </div>
 
@@ -689,13 +739,17 @@ export default function AdminPerpetualPair() {
                 coinOptions={coinOptions}
                 quoteCoinOptions={quoteCoinOptions}
                 handleInputChange={handleInputChange}
+                errors={contractFormErrors}
               />
             </div>
 
             <div className="flex justify-end gap-3 border-t border-slate-800 px-6 py-4">
               <button
                 type="button"
-                onClick={() => setContractForm(DEFAULT_CONTRACT_FORM)}
+                onClick={() => {
+                  setContractForm(DEFAULT_CONTRACT_FORM);
+                  setContractFormErrors({});
+                }}
                 disabled={createLoading}
                 className="rounded-xl border border-slate-700 bg-slate-800 px-6 py-2.5 text-sm font-medium text-slate-200 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60"
               >
@@ -741,6 +795,7 @@ export default function AdminPerpetualPair() {
                 coinOptions={coinOptions}
                 quoteCoinOptions={quoteCoinOptions}
                 handleInputChange={handleInputChange}
+                errors={contractFormErrors}
               />
             </div>
 

@@ -13,6 +13,16 @@ type PerpetualTradeRepo struct {
 	db *gorm.DB
 }
 
+type PerpetualTicker24h struct {
+	Open24h     float64
+	LastPrice   float64
+	High24h     float64
+	Low24h      float64
+	Volume24h   float64
+	Turnover24h float64
+	ChangeRate  float64
+}
+
 // LatestPrice 查询指定永续合约最近一笔成交价。
 // 该价格用于计算合约市场相对指数价的溢价，不直接作为强平风控价。
 func (r *PerpetualTradeRepo) LatestPrice(symbol string) (float64, error) {
@@ -69,6 +79,59 @@ func (r *PerpetualTradeRepo) ListRecentBySymbol(symbol string, limit int) ([]mod
 	var list []model.PerpetualTrade
 	err := db.Order("id desc").Limit(limit).Find(&list).Error
 	return list, err
+}
+
+// BuildTicker24h 聚合永续合约最近 24 小时成交，用于行情头部展示。
+func (r *PerpetualTradeRepo) BuildTicker24h(symbol string, start time.Time) (*PerpetualTicker24h, error) {
+	ticker := &PerpetualTicker24h{}
+	if symbol == "" {
+		return ticker, nil
+	}
+
+	var first model.PerpetualTrade
+	if err := r.db.
+		Select("price").
+		Where("symbol = ? AND created_at >= ?", symbol, start).
+		Order("created_at ASC, id ASC").
+		First(&first).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return ticker, nil
+		}
+		return nil, err
+	}
+
+	var last model.PerpetualTrade
+	if err := r.db.
+		Select("price").
+		Where("symbol = ? AND created_at >= ?", symbol, start).
+		Order("created_at DESC, id DESC").
+		First(&last).Error; err != nil {
+		return nil, err
+	}
+
+	var agg struct {
+		High     float64
+		Low      float64
+		Volume   float64
+		Turnover float64
+	}
+	if err := r.db.Model(&model.PerpetualTrade{}).
+		Select("MAX(price) AS high, MIN(price) AS low, COALESCE(SUM(amount), 0) AS volume, COALESCE(SUM(CASE WHEN notional > 0 THEN notional ELSE price * amount END), 0) AS turnover").
+		Where("symbol = ? AND created_at >= ?", symbol, start).
+		Scan(&agg).Error; err != nil {
+		return nil, err
+	}
+
+	ticker.Open24h = first.Price
+	ticker.LastPrice = last.Price
+	ticker.High24h = agg.High
+	ticker.Low24h = agg.Low
+	ticker.Volume24h = agg.Volume
+	ticker.Turnover24h = agg.Turnover
+	if ticker.Open24h > 0 {
+		ticker.ChangeRate = (ticker.LastPrice - ticker.Open24h) / ticker.Open24h * 100
+	}
+	return ticker, nil
 }
 
 // ListBySymbolTimeRange 查询指定时间范围内的永续合约成交。

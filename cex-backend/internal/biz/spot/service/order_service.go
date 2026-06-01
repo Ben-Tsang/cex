@@ -90,7 +90,7 @@ func (s *OrderService) Create(order *model.Order) error {
 			return err
 		}
 
-		if err := s.releaseBuyOrderDiffTx(tx, order); err != nil {
+		if err := s.releaseOrderFrozenDiffTx(tx, order); err != nil {
 			return err
 		}
 
@@ -113,7 +113,7 @@ func (s *OrderService) Create(order *model.Order) error {
 				return err
 			}
 
-			if err := s.releaseBuyOrderDiffTx(tx, &makerOrder); err != nil {
+			if err := s.releaseOrderFrozenDiffTx(tx, &makerOrder); err != nil {
 				return err
 			}
 
@@ -151,7 +151,11 @@ func (s *OrderService) Create(order *model.Order) error {
 		kline.PushTrade(trade.Symbol, trade.Price, trade.Amount)
 		s.marketEventSvc.OnTrade(trade, takerSide)
 		s.pushTradeExecution(trade)
-		s.createSpotTradeNotifications(trade)
+	}
+
+	// 成交通知按"每个订单一条"发送（bot 不发），避免逐笔成交刷屏导致全部已读后仍有未读。
+	if order.DealAmount > 0 && !isSpotSimUser(order.UserID) {
+		s.notifySpotOrderFilled(order)
 	}
 
 	if len(validTrades) == 0 {
@@ -318,6 +322,35 @@ func (s *OrderService) releaseBuyOrderDiffTx(tx *gorm.DB, order *model.Order) er
 		Update("frozen_amount", order.FrozenAmount).Error
 }
 
+func (s *OrderService) releaseOrderFrozenDiffTx(tx *gorm.DB, order *model.Order) error {
+	if order == nil {
+		return nil
+	}
+	if order.IsOpen() {
+		return s.releaseBuyOrderDiffTx(tx, order)
+	}
+
+	remaining := order.RemainingFrozenAmount()
+	if remaining <= 0 {
+		return nil
+	}
+	if err := s.balanceRepo.SubFrozenTx(tx, order.UserID, order.FrozenSymbol, remaining); err != nil {
+		return err
+	}
+	if err := s.balanceRepo.AddAvailableTx(tx, order.UserID, order.FrozenSymbol, remaining); err != nil {
+		return err
+	}
+
+	order.FrozenAmount -= remaining
+	if order.FrozenAmount < 0 {
+		order.FrozenAmount = 0
+	}
+
+	return tx.Model(&model.Order{}).
+		Where("id = ?", order.ID).
+		Update("frozen_amount", order.FrozenAmount).Error
+}
+
 func (s *OrderService) pushOrderCreated(userID uint64, order *model.Order) {
 	msg := fmt.Sprintf(`{"event":"order_created","data":{"orderNo":"%s","symbol":"%s","side":"%s","type":"%s","price":%f,"amount":%f}}`,
 		order.OrderNo, order.Symbol, order.Side, order.Type, order.Price, order.Amount)
@@ -388,23 +421,47 @@ func (s *OrderService) pushTradeExecution(trade *model.Trade) {
 	}
 }
 
+// notifySpotOrderFilled 在订单成交后给下单用户发送一条汇总成交通知（按订单维度，避免逐笔刷屏）。
+func (s *OrderService) notifySpotOrderFilled(order *model.Order) {
+	if s.notificationSvc == nil || order == nil || order.DealAmount <= 0 {
+		return
+	}
+	avgPrice := order.DealTotal / order.DealAmount
+	title := "现货买入成交"
+	if order.Side == model.OrderSideSell {
+		title = "现货卖出成交"
+	}
+	_, _ = s.notificationSvc.Create(notificationService.CreateNotificationRequest{
+		UserID:  order.UserID,
+		Type:    notificationModel.NotificationTypeTrade,
+		Level:   notificationModel.NotificationLevelSuccess,
+		Title:   title,
+		Content: fmt.Sprintf("%s 成交数量 %.8f，成交均价 %.8f。", order.Symbol, order.DealAmount, avgPrice),
+		BizType: "spot_order",
+		BizID:   order.ID,
+		Symbol:  order.Symbol,
+	})
+}
+
 // createSpotTradeNotifications 为现货成交双方创建站内消息。
 func (s *OrderService) createSpotTradeNotifications(trade *model.Trade) {
 	if s.notificationSvc == nil || trade == nil {
 		return
 	}
 	content := fmt.Sprintf("%s 现货成交，价格 %.8f，数量 %.8f，成交额 %.8f。", trade.Symbol, trade.Price, trade.Amount, trade.Total)
-	_, _ = s.notificationSvc.Create(notificationService.CreateNotificationRequest{
-		UserID:  trade.BuyerID,
-		Type:    notificationModel.NotificationTypeTrade,
-		Level:   notificationModel.NotificationLevelSuccess,
-		Title:   "现货买入成交",
-		Content: content,
-		BizType: "spot_trade",
-		BizID:   trade.ID,
-		Symbol:  trade.Symbol,
-	})
-	if trade.SellerID != trade.BuyerID {
+	if trade.BuyerID > 0 && !isSpotSimUser(trade.BuyerID) {
+		_, _ = s.notificationSvc.Create(notificationService.CreateNotificationRequest{
+			UserID:  trade.BuyerID,
+			Type:    notificationModel.NotificationTypeTrade,
+			Level:   notificationModel.NotificationLevelSuccess,
+			Title:   "现货买入成交",
+			Content: content,
+			BizType: "spot_trade",
+			BizID:   trade.ID,
+			Symbol:  trade.Symbol,
+		})
+	}
+	if trade.SellerID != trade.BuyerID && !isSpotSimUser(trade.SellerID) {
 		_, _ = s.notificationSvc.Create(notificationService.CreateNotificationRequest{
 			UserID:  trade.SellerID,
 			Type:    notificationModel.NotificationTypeTrade,

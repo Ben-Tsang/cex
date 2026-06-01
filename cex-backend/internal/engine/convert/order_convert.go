@@ -10,11 +10,11 @@ func ToEngineOrder(order *appModel.Order) *engineModel.Order {
 		return nil
 	}
 	return &engineModel.Order{
-		ID:     order.ID,
-		UserID: order.UserID,
-		Symbol: order.Symbol,
-		// 现货订单的买卖方向可以直接映射为订单簿买卖方向。
+		ID:         order.ID,
+		UserID:     order.UserID,
+		Symbol:     order.Symbol,
 		Side:       engineModel.BookSide(order.Side),
+		Type:       string(order.Type),
 		Price:      order.Price,
 		Amount:     order.Amount,
 		DealAmount: order.DealAmount,

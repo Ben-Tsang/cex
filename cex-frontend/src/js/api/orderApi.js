@@ -7,24 +7,30 @@ const orderApi = {
   create(data) {
     return post(`${spotOrderPrefix}/create`, data);
   },
+
   // 撤单
   cancel(data) {
     return post(`${spotOrderPrefix}/cancel`, {
       order_id: data?.order_id ?? data?.orderId,
     });
   },
-  // 当前订单（未成交/部分成交）
+
+  // 当前订单（未成交 / 部分成交）
   open(params) {
     return get(`${spotOrderPrefix}/open`, params);
   },
-  // 历史订单（已成交/已取消）
+
+  // 历史订单（已成交 / 已取消）
   history(params) {
     return get(`${spotOrderPrefix}/history`, params);
   },
+
   // 所有订单
   list(params) {
     return get(`${spotOrderPrefix}/list`, params);
   },
+
+  // 订单成交明细
   trades(params) {
     return get(`${spotOrderPrefix}/trades`, params);
   },

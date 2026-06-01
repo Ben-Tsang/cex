@@ -1,10 +1,88 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+﻿import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { FaBell, FaChevronDown, FaUser } from "react-icons/fa";
 import authApi from "@/js/api/auth";
 import notificationApi from "@/js/api/notificationApi";
+import spotApi from "@/js/api/spotApi";
 import TokenManager from "@/js/utils/token";
 import { privateWS, publicWS } from "@/js/websocket/wsManager";
+
+function pickNumber(source, keys, fallback = 0) {
+  for (const key of keys) {
+    const value = source?.[key];
+    if (value !== undefined && value !== null && value !== "") {
+      const num = Number(value);
+      if (Number.isFinite(num)) return num;
+    }
+  }
+  return fallback;
+}
+
+function formatNum(value, precision = 2) {
+  const num = Number(value || 0);
+  if (!Number.isFinite(num)) return "--";
+  return num.toFixed(precision);
+}
+
+function formatPercent(value) {
+  const num = Number(value || 0);
+  if (!Number.isFinite(num)) return "0.00";
+  return num.toFixed(2);
+}
+
+function formatSymbolName(symbol) {
+  const text = String(symbol || "BTCUSDT");
+  if (text.includes("/")) return text;
+  if (text.endsWith("USDT")) return `${text.slice(0, -4)}/USDT`;
+  return text;
+}
+
+function normalizeMarketPair(item) {
+  const symbol = item?.symbol ?? item?.Symbol ?? "BTCUSDT";
+  return {
+    symbol,
+    name: item?.name ?? item?.Name ?? formatSymbolName(symbol),
+    pricePrecision: Number(item?.pricePrecision ?? item?.PricePrecision ?? 2),
+  };
+}
+
+function normalizeTicker(data) {
+  const last = pickNumber(
+    data,
+    ["lastPrice", "last_price", "last", "close", "Close"],
+    undefined,
+  );
+  const open = pickNumber(data, ["open24h", "open", "Open"], undefined);
+  const changeRate = pickNumber(
+    data,
+    ["changeRate", "change_percent", "changePercent"],
+    undefined,
+  );
+
+  return {
+    symbol: data?.symbol ?? data?.Symbol ?? "",
+    last,
+    changeRate:
+      changeRate ?? (open && last ? ((last - open) / open) * 100 : undefined),
+    high: pickNumber(data, ["high24h", "high", "High"], undefined),
+    low: pickNumber(data, ["low24h", "low", "Low"], undefined),
+  };
+}
+
+function mergeTicker(prev, next) {
+  const merged = { ...prev };
+  ["last", "high", "low"].forEach((key) => {
+    const value = Number(next?.[key]);
+    if (Number.isFinite(value) && value > 0) {
+      merged[key] = value;
+    }
+  });
+  const changeRate = Number(next?.changeRate);
+  if (Number.isFinite(changeRate)) {
+    merged.changeRate = changeRate;
+  }
+  return merged;
+}
 
 function normalizeMessage(item) {
   const createdAt = item?.createdAt ?? item?.CreatedAt ?? new Date().toISOString();
@@ -12,7 +90,7 @@ function normalizeMessage(item) {
     id: item?.id ?? item?.ID ?? Date.now(),
     type: item?.type ?? item?.Type ?? "SYSTEM",
     level: item?.level ?? item?.Level ?? "info",
-    title: item?.title ?? item?.Title ?? "系统消息",
+    title: item?.title ?? item?.Title ?? "绯荤粺娑堟伅",
     content: item?.content ?? item?.Content ?? "",
     read: Boolean(item?.readStatus ?? item?.ReadStatus),
     time: new Date(createdAt).toLocaleString(),
@@ -20,11 +98,11 @@ function normalizeMessage(item) {
 }
 
 const MESSAGE_TYPE_META = {
-  ORDER: { text: "订单", className: "border-blue-500/40 bg-blue-500/10 text-blue-300" },
-  TRADE: { text: "成交", className: "border-green-500/40 bg-green-500/10 text-green-300" },
+  ORDER: { text: "璁㈠崟", className: "border-blue-500/40 bg-blue-500/10 text-blue-300" },
+  TRADE: { text: "鎴愪氦", className: "border-green-500/40 bg-green-500/10 text-green-300" },
   ASSET: { text: "资产", className: "border-cyan-500/40 bg-cyan-500/10 text-cyan-300" },
   RISK: { text: "风险", className: "border-amber-500/40 bg-amber-500/10 text-amber-300" },
-  SYSTEM: { text: "系统", className: "border-slate-500/40 bg-slate-500/10 text-slate-300" },
+  SYSTEM: { text: "绯荤粺", className: "border-slate-500/40 bg-slate-500/10 text-slate-300" },
 };
 
 function messageTypeMeta(type) {
@@ -67,6 +145,15 @@ function Header() {
   const [publicStatus, setPublicStatus] = useState(false);
   const [privateStatus, setPrivateStatus] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [marketPair, setMarketPair] = useState(() =>
+    normalizeMarketPair({ symbol: "BTCUSDT", name: "BTC/USDT" }),
+  );
+  const [marketTicker, setMarketTicker] = useState({
+    last: 0,
+    changeRate: 0,
+    high: 0,
+    low: 0,
+  });
   const messageTotal = messageList.length;
 
   const tradeMenus = useMemo(
@@ -107,6 +194,12 @@ function Header() {
   const updateStatus = () => {
     setPublicStatus(publicWS.ws?.readyState === 1);
     setPrivateStatus(privateWS.ws?.readyState === 1);
+  };
+
+  const applyHeaderTicker = (rawData) => {
+    const ticker = normalizeTicker(rawData?.data ?? rawData);
+    if (ticker.symbol && ticker.symbol !== marketPair.symbol) return;
+    setMarketTicker((prev) => mergeTicker(prev, ticker));
   };
 
   const loadAllUnreadMessages = async () => {
@@ -199,6 +292,15 @@ function Header() {
     }
   };
 
+  const openRegisterModal = () => {
+    setRegUsername("");
+    setRegEmail("");
+    setRegPwd("");
+    setRegPwdConfirm("");
+    setAgreement(false);
+    setRegisterModal(true);
+  };
+
   const isMenuActive = (path) => {
     if (pathname === "/" && path === "/spot") return true;
     return pathname === path || pathname.startsWith(`${path}/`);
@@ -281,6 +383,99 @@ function Header() {
     updateStatus();
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    spotApi
+      .getPairList()
+      .then((res) => {
+        if (!alive) return;
+        const list = Array.isArray(res?.data) ? res.data : [];
+        const enabledList = list
+          .map(normalizeMarketPair)
+          .filter((item) => item.symbol);
+        const btcPair =
+          enabledList.find((item) => item.symbol === "BTCUSDT") ||
+          enabledList.find((item) => item.name === "BTC/USDT") ||
+          enabledList[0];
+        if (btcPair) setMarketPair(btcPair);
+      })
+      .catch(() => {});
+
+    const handleMarketPairChange = (event) => {
+      const detail = event?.detail || {};
+      if (detail.market && detail.market !== "spot") return;
+      setMarketPair(normalizeMarketPair(detail));
+    };
+
+    const handleSpotMarketTicker = (event) => {
+      const detail = event?.detail || {};
+      if (detail.symbol) {
+        setMarketPair((prev) => ({
+          ...prev,
+          ...normalizeMarketPair(detail),
+        }));
+      }
+      setMarketTicker((prev) => mergeTicker(prev, normalizeTicker(detail)));
+    };
+
+    window.addEventListener("cex:market-pair-change", handleMarketPairChange);
+    window.addEventListener("cex:spot-market-ticker", handleSpotMarketTicker);
+    return () => {
+      alive = false;
+      window.removeEventListener(
+        "cex:market-pair-change",
+        handleMarketPairChange,
+      );
+      window.removeEventListener(
+        "cex:spot-market-ticker",
+        handleSpotMarketTicker,
+      );
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!marketPair.symbol) return undefined;
+    let alive = true;
+    const symbol = marketPair.symbol;
+
+    setMarketTicker((prev) => {
+      if (prev.symbol === symbol) return prev;
+      return {
+        symbol,
+        last: prev.last || 0,
+        changeRate: 0,
+        high: prev.high || 0,
+        low: prev.low || 0,
+      };
+    });
+
+    publicWS.connect();
+    publicWS.send("subscribe", { op: "subscribe", topics: [`ticker:${symbol}`] });
+
+    spotApi
+      .getTicker24h({ symbol })
+      .then((res) => {
+        if (!alive) return;
+        setMarketTicker((prev) => mergeTicker(prev, normalizeTicker(res?.data)));
+      })
+      .catch(() => {});
+
+    const offTicker = publicWS.on("ticker", applyHeaderTicker);
+    const offTicker24h = publicWS.on("ticker24h", applyHeaderTicker);
+    const offSymbolTicker = publicWS.on(`ticker:${symbol}`, applyHeaderTicker);
+
+    return () => {
+      alive = false;
+      offTicker();
+      offTicker24h();
+      offSymbolTicker();
+      publicWS.send("subscribe", {
+        op: "unsubscribe",
+        topics: [`ticker:${symbol}`],
+      });
+    };
+  }, [marketPair.symbol]);
 
   useEffect(() => {
     setUserInfo(TokenManager.getUser());
@@ -429,13 +624,30 @@ function Header() {
 
             <div className="hidden min-w-0 flex-1 items-center justify-center xl:flex">
               <div className="flex items-center gap-3 rounded-xl border border-[#243244] bg-[#151d2f] px-4 py-2">
-                <span className="font-semibold text-white">BTC/USDT</span>
-                <span className="text-sm text-white">56328.42</span>
-                <span className="rounded-md bg-green-500/10 px-2 py-0.5 text-xs text-green-400">
-                  +2.31%
+                <span className="font-semibold text-white">
+                  {marketPair.name}
                 </span>
-                <span className="text-xs text-slate-500">24H 高 56820</span>
-                <span className="text-xs text-slate-500">24H 低 55120</span>
+                <span className="text-sm font-semibold text-white tabular-nums">
+                  {formatNum(marketTicker.last, marketPair.pricePrecision)}
+                </span>
+                <span
+                  className={`rounded-md px-2 py-0.5 text-xs tabular-nums ${
+                    marketTicker.changeRate >= 0
+                      ? "bg-green-500/10 text-green-400"
+                      : "bg-red-500/10 text-red-400"
+                  }`}
+                >
+                  {marketTicker.changeRate >= 0 ? "+" : ""}
+                  {formatPercent(marketTicker.changeRate)}%
+                </span>
+                <span className="whitespace-nowrap text-xs text-slate-500 tabular-nums">
+                  24H 高{" "}
+                  {formatNum(marketTicker.high, marketPair.pricePrecision)}
+                </span>
+                <span className="whitespace-nowrap text-xs text-slate-500 tabular-nums">
+                  24H 低{" "}
+                  {formatNum(marketTicker.low, marketPair.pricePrecision)}
+                </span>
               </div>
             </div>
 
@@ -443,12 +655,12 @@ function Header() {
               <div className="flex items-center gap-2 rounded-lg border border-[#243444] bg-[#151d2f] px-3 py-1.5">
                 <div className="flex items-center gap-1.5">
                   <div className={`h-2 w-2 rounded-full ${publicStatus ? "bg-green-400" : "bg-red-400"}`} />
-                  <span className="text-xs text-slate-300">行情</span>
+                  <span className="text-xs text-slate-300">琛屾儏</span>
                 </div>
                 <div className="h-3 w-px bg-[#243444]" />
                 <div className="flex items-center gap-1.5">
                   <div className={`h-2 w-2 rounded-full ${privateStatus ? "bg-green-400" : "bg-red-400"}`} />
-                  <span className="text-xs text-slate-300">账户</span>
+                  <span className="text-xs text-slate-300">璐︽埛</span>
                 </div>
               </div>
 
@@ -473,10 +685,10 @@ function Header() {
                       <div className="flex items-center gap-3">
                         <div className="text-sm font-medium text-white">消息中心</div>
                         <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                          <span>全部 {messageTotal}</span>
+                          <span>鍏ㄩ儴 {messageTotal}</span>
                           <span className="h-1 w-1 rounded-full bg-slate-600" />
                           <span className={unreadCount > 0 ? "text-red-300" : "text-slate-500"}>
-                            未读 {unreadCount}
+                            鏈 {unreadCount}
                           </span>
                         </div>
                       </div>
@@ -539,7 +751,7 @@ function Header() {
                   <button onClick={() => setLoginModal(true)} className="rounded-lg border border-blue-500 px-4 py-2 text-sm text-blue-400 hover:bg-blue-500/10">
                     登录
                   </button>
-                  <button onClick={() => setRegisterModal(true)} className="rounded-lg bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700">
+                  <button onClick={openRegisterModal} className="rounded-lg bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700">
                     注册
                   </button>
                 </div>
@@ -641,7 +853,7 @@ function Header() {
             <button
               onClick={() => {
                 setLoginModal(false);
-                setRegisterModal(true);
+                openRegisterModal();
               }}
               className="ml-1 text-blue-400 hover:underline"
             >
@@ -653,10 +865,33 @@ function Header() {
 
       {registerModal && (
         <AuthModal title="用户注册" onClose={() => setRegisterModal(false)}>
-          <FormInput label="用户名" value={regUsername} onChange={setRegUsername} />
-          <FormInput label="邮箱" type="email" value={regEmail} onChange={setRegEmail} />
-          <FormInput label="登录密码" type="password" value={regPwd} onChange={setRegPwd} />
-          <FormInput label="确认密码" type="password" value={regPwdConfirm} onChange={setRegPwdConfirm} />
+          <FormInput
+            label="用户名"
+            value={regUsername}
+            onChange={setRegUsername}
+            autoComplete="off"
+          />
+          <FormInput
+            label="邮箱"
+            type="email"
+            value={regEmail}
+            onChange={setRegEmail}
+            autoComplete="off"
+          />
+          <FormInput
+            label="登录密码"
+            type="password"
+            value={regPwd}
+            onChange={setRegPwd}
+            autoComplete="new-password"
+          />
+          <FormInput
+            label="确认密码"
+            type="password"
+            value={regPwdConfirm}
+            onChange={setRegPwdConfirm}
+            autoComplete="new-password"
+          />
           <label className="flex items-center text-sm text-slate-400">
             <input type="checkbox" className="mr-2" checked={agreement} onChange={() => setAgreement((prev) => !prev)} />
             我已阅读并同意用户协议和隐私政策
@@ -687,12 +922,13 @@ function AuthModal({ title, children, onClose }) {
   );
 }
 
-function FormInput({ label, value, onChange, type = "text" }) {
+function FormInput({ label, value, onChange, type = "text", autoComplete }) {
   return (
     <div>
       <label className="mb-1 block text-sm text-slate-300">{label}</label>
       <input
         type={type}
+        autoComplete={autoComplete}
         className="w-full rounded-lg border border-[#243244] bg-[#0d1422] p-3 text-white outline-none focus:border-blue-500"
         value={value}
         onChange={(event) => onChange(event.target.value)}

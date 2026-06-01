@@ -1,13 +1,16 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { FiEye, FiEyeOff, FiX } from "react-icons/fi";
 import adminUserApi from "@/js/api/adminUserApi";
 
 const DEFAULT_FORM = {
   username: "",
   email: "",
-  password: "12345678",
-  confirmPassword: "12345678",
+  password: "",
+  confirmPassword: "",
 };
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function formatTime(value) {
   if (!value) return "--";
@@ -22,6 +25,63 @@ function formatTime(value) {
   });
 }
 
+function RequiredLabel({ children }) {
+  return (
+    <label className="mb-1 block text-sm text-slate-300">
+      {children}
+      <span className="ml-1 text-red-400">*</span>
+    </label>
+  );
+}
+
+function FieldError({ children }) {
+  if (!children) return null;
+  return <div className="mt-1 text-xs text-red-300">{children}</div>;
+}
+
+function PasswordInput({ name, value, onChange, visible, onToggle, placeholder }) {
+  return (
+    <div className="flex rounded-lg border border-[#243244] bg-[#0d1422] focus-within:border-blue-500">
+      <input
+        type={visible ? "text" : "password"}
+        name={name}
+        value={value}
+        onChange={onChange}
+        placeholder={placeholder}
+        autoComplete="new-password"
+        className="min-w-0 flex-1 bg-transparent p-3 text-white outline-none"
+      />
+      <button
+        type="button"
+        onClick={onToggle}
+        className="flex w-11 items-center justify-center text-slate-400 transition hover:text-white"
+        aria-label={visible ? "隐藏密码" : "显示密码"}
+      >
+        {visible ? <FiEyeOff /> : <FiEye />}
+      </button>
+    </div>
+  );
+}
+
+function getFormErrors(form) {
+  const errors = {};
+  if (!form.username.trim()) errors.username = "请输入用户名";
+  if (form.email.trim() && !EMAIL_PATTERN.test(form.email.trim())) {
+    errors.email = "邮箱格式不正确";
+  }
+  if (!form.password) {
+    errors.password = "请输入登录密码";
+  } else if (form.password.length < 8) {
+    errors.password = "密码长度至少 8 位";
+  }
+  if (!form.confirmPassword) {
+    errors.confirmPassword = "请再次输入密码";
+  } else if (form.password !== form.confirmPassword) {
+    errors.confirmPassword = "两次输入的密码不一致";
+  }
+  return errors;
+}
+
 export default function AdminUser() {
   const [searchParams, setSearchParams] = useSearchParams();
   const pageNo = parseInt(searchParams.get("pageNo") || "1", 10);
@@ -33,6 +93,9 @@ export default function AdminUser() {
   const [searchKeyword, setSearchKeyword] = useState(keyword);
   const [modalVisible, setModalVisible] = useState(false);
   const [formData, setFormData] = useState(DEFAULT_FORM);
+  const [formErrors, setFormErrors] = useState({});
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [removingId, setRemovingId] = useState("");
@@ -92,19 +155,29 @@ export default function AdminUser() {
   const handleInput = (e) => {
     const { name, value } = e.target;
     setFormData((prev) => ({ ...prev, [name]: value }));
+    setFormErrors((prev) => ({ ...prev, [name]: "" }));
+  };
+
+  const openCreateModal = () => {
+    setFormData(DEFAULT_FORM);
+    setFormErrors({});
+    setShowPassword(false);
+    setShowConfirmPassword(false);
+    setModalVisible(true);
+  };
+
+  const closeCreateModal = (force = false) => {
+    if (saving && !force) return;
+    setModalVisible(false);
+    setFormData(DEFAULT_FORM);
+    setFormErrors({});
   };
 
   const validateForm = () => {
-    if (!formData.username.trim()) {
-      showToast("请输入用户名", "error");
-      return false;
-    }
-    if (!formData.password || formData.password.length < 8) {
-      showToast("密码长度至少8位", "error");
-      return false;
-    }
-    if (formData.password !== formData.confirmPassword) {
-      showToast("两次输入的密码不一致", "error");
+    const errors = getFormErrors(formData);
+    setFormErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      showToast("请检查表单必填项", "error");
       return false;
     }
     return true;
@@ -121,8 +194,7 @@ export default function AdminUser() {
         confirmPassword: formData.confirmPassword,
       });
       showToast("管理员创建成功");
-      setModalVisible(false);
-      setFormData(DEFAULT_FORM);
+      closeCreateModal(true);
       loadList();
     } catch (err) {
       showToast(err?.message || "创建失败", "error");
@@ -175,12 +247,6 @@ export default function AdminUser() {
               <div className="text-xs text-slate-500">管理员数量</div>
               <div className="text-base font-semibold text-white">{total}</div>
             </div>
-            <button
-              onClick={() => setModalVisible(true)}
-              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500"
-            >
-              新增
-            </button>
           </div>
         </div>
 
@@ -213,6 +279,12 @@ export default function AdminUser() {
               className="rounded-lg border border-[#334155] px-4 py-2 text-sm text-slate-400 hover:bg-[#1b2435] hover:text-white"
             >
               重置
+            </button>
+            <button
+              onClick={openCreateModal}
+              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500"
+            >
+              新增
             </button>
           </div>
         </div>
@@ -312,29 +384,37 @@ export default function AdminUser() {
         <div className="fixed inset-0 z-[99999] flex items-center justify-center px-4">
           <div
             className="absolute inset-0 bg-black/60 backdrop-blur-sm"
-            onClick={() => setModalVisible(false)}
+            onClick={closeCreateModal}
           />
           <div className="relative z-10 w-full max-w-md overflow-hidden rounded-xl border border-[#334155] bg-[#151d2f] text-white shadow-2xl">
             <div className="flex items-center justify-between border-b border-[#334155] px-5 py-4">
-              <h3 className="text-base font-semibold">新增管理员</h3>
+              <div>
+                <h3 className="text-base font-semibold">新增管理员</h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  创建后默认拥有后台管理员权限
+                </p>
+              </div>
               <button
-                onClick={() => setModalVisible(false)}
-                className="text-xl text-slate-400 hover:text-white"
+                type="button"
+                onClick={closeCreateModal}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-[#1b2435] hover:text-white"
+                aria-label="关闭弹窗"
               >
-                x
+                <FiX />
               </button>
             </div>
             <div className="space-y-4 px-5 py-5">
               <div>
-                <label className="mb-1 block text-sm text-slate-300">
-                  用户名
-                </label>
+                <RequiredLabel>用户名</RequiredLabel>
                 <input
                   name="username"
                   value={formData.username}
                   onChange={handleInput}
+                  placeholder="请输入用户名"
+                  autoComplete="off"
                   className="w-full rounded-lg border border-[#243244] bg-[#0d1422] p-3 text-white outline-none focus:border-blue-500"
                 />
+                <FieldError>{formErrors.username}</FieldError>
               </div>
               <div>
                 <label className="mb-1 block text-sm text-slate-300">
@@ -344,42 +424,47 @@ export default function AdminUser() {
                   name="email"
                   value={formData.email}
                   onChange={handleInput}
+                  placeholder="可选，用于账号联系信息"
+                  autoComplete="off"
                   className="w-full rounded-lg border border-[#243244] bg-[#0d1422] p-3 text-white outline-none focus:border-blue-500"
                 />
+                <FieldError>{formErrors.email}</FieldError>
               </div>
               <div>
-                <label className="mb-1 block text-sm text-slate-300">
-                  登录密码
-                </label>
-                <input
-                  type="password"
+                <RequiredLabel>登录密码</RequiredLabel>
+                <PasswordInput
                   name="password"
                   value={formData.password}
                   onChange={handleInput}
-                  className="w-full rounded-lg border border-[#243244] bg-[#0d1422] p-3 text-white outline-none focus:border-blue-500"
+                  visible={showPassword}
+                  onToggle={() => setShowPassword((value) => !value)}
+                  placeholder="至少 8 位"
                 />
+                <FieldError>{formErrors.password}</FieldError>
               </div>
               <div>
-                <label className="mb-1 block text-sm text-slate-300">
-                  确认密码
-                </label>
-                <input
-                  type="password"
+                <RequiredLabel>确认密码</RequiredLabel>
+                <PasswordInput
                   name="confirmPassword"
                   value={formData.confirmPassword}
                   onChange={handleInput}
-                  className="w-full rounded-lg border border-[#243244] bg-[#0d1422] p-3 text-white outline-none focus:border-blue-500"
+                  visible={showConfirmPassword}
+                  onToggle={() => setShowConfirmPassword((value) => !value)}
+                  placeholder="再次输入密码"
                 />
+                <FieldError>{formErrors.confirmPassword}</FieldError>
               </div>
             </div>
             <div className="flex justify-end gap-3 border-t border-[#334155] px-5 py-4">
               <button
-                onClick={() => setModalVisible(false)}
+                type="button"
+                onClick={closeCreateModal}
                 className="rounded-lg border border-[#334155] px-4 py-2 text-sm text-slate-300 hover:bg-[#1b2435]"
               >
                 取消
               </button>
               <button
+                type="button"
                 disabled={saving}
                 onClick={handleCreate}
                 className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60"

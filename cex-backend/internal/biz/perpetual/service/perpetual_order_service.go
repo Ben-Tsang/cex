@@ -5,6 +5,7 @@ import (
 	notificationService "cex_backend/internal/biz/notification/service"
 	"cex_backend/internal/biz/perpetual/model"
 	"cex_backend/internal/biz/perpetual/repo"
+	perpetualKline "cex_backend/internal/biz/perpetual/service/kline"
 	perpetualOrderCenter "cex_backend/internal/biz/perpetual/service/order"
 	perpetualRiskCenter "cex_backend/internal/biz/perpetual/service/risk"
 	perpetualEngine "cex_backend/internal/engine/core/perpetual"
@@ -20,7 +21,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// PerpetualOrderService 閺勵垱妗堢紒顓炴値缁撅箑顫欓幍妯虹安閻劍婀囬崝掳鈧?// 鐎瑰啳绀嬬拹锝勮閼辨柧绗呴崡鏇樷偓浣规尦閸氬牄鈧焦鎸欓崡鏇樷偓浣风波娴ｅ秲鈧浇澶勯幋宄版嫲鐠у嫰鍣惧ù浣规寜閿涘苯鑸伴幋鎰暚閺佺繝姘﹂弰鎾绘４閻滎垬鈧?
+// PerpetualOrderService 永续合约订单核心服务。
+// 负责下单、撮合结算、持仓与保证金变动、触发单管理及行情推送的编排。
 type PerpetualOrderService struct {
 	orderRepo       *repo.PerpetualOrderRepo
 	contractRepo    *repo.PerpetualContractRepo
@@ -33,13 +35,14 @@ type PerpetualOrderService struct {
 	liquidationRepo *repo.PerpetualLiquidationEventRepo
 	orderCenter     *perpetualOrderCenter.Service
 	riskCenter      *perpetualRiskCenter.Service
+	marketSvc       *PerpetualMarketService
 	wsManager       *wsCore.Manager
 	notificationSvc *notificationService.NotificationService
 	triggerMu       sync.RWMutex
 	triggerOrders   map[string][]model.PerpetualTriggerOrder
 }
 
-// NewPerpetualOrderService 閸掓稑缂撳鍝ョ敾閸氬牏瀹虫慨鏃€澧惔鏃傛暏閺堝秴濮熼妴?
+// NewPerpetualOrderService 创建永续合约订单服务及其依赖。
 func NewPerpetualOrderService(
 	orderRepo *repo.PerpetualOrderRepo,
 	contractRepo *repo.PerpetualContractRepo,
@@ -79,7 +82,12 @@ func NewPerpetualOrderService(
 	return service
 }
 
-// OpenOrders 閺屻儴顕楅悽銊﹀煕瑜版挸澧犳慨鏃€澧妴?
+// SetMarketService 注入已初始化的永续行情服务，用于成交后推送 ticker。
+func (s *PerpetualOrderService) SetMarketService(marketSvc *PerpetualMarketService) {
+	s.marketSvc = marketSvc
+}
+
+// OpenOrders 查询用户当前委托。
 func (s *PerpetualOrderService) OpenOrders(userID uint64, symbol string) ([]model.PerpetualOrder, error) {
 	if userID == 0 {
 		return nil, errors.New("user id required")
@@ -87,7 +95,7 @@ func (s *PerpetualOrderService) OpenOrders(userID uint64, symbol string) ([]mode
 	return s.orderCenter.OpenOrders(userID, symbol)
 }
 
-// HistoryOrders 閺屻儴顕楅悽銊﹀煕閸樺棗褰舵慨鏃€澧妴?
+// HistoryOrders 查询用户历史委托。
 func (s *PerpetualOrderService) HistoryOrders(userID uint64, symbol string) ([]model.PerpetualOrder, error) {
 	if userID == 0 {
 		return nil, errors.New("user id required")
@@ -95,7 +103,7 @@ func (s *PerpetualOrderService) HistoryOrders(userID uint64, symbol string) ([]m
 	return s.orderCenter.HistoryOrders(userID, symbol)
 }
 
-// EstimateRisk 妫板嫪鍙婃稉瀣礋娣囨繆鐦夐柌鎴欌偓浣稿繁楠炲厖鐜崪宀勵棑闂勨晝鐡戠痪褋鈧?
+// EstimateRisk 预估下单风险（保证金、强平价等），不落库。
 func (s *PerpetualOrderService) EstimateRisk(req PerpetualCreateOrderRequest, markPrice float64) (*PerpetualRiskEstimate, error) {
 	req = normalizePerpetualOrderRequest(req)
 	contract, err := s.validateOrderRequest(req, markPrice)
@@ -109,12 +117,22 @@ func (s *PerpetualOrderService) EstimateRisk(req PerpetualCreateOrderRequest, ma
 	return toLegacyRiskEstimate(estimate), nil
 }
 
-// CreateOrder 閸掓稑缂撳鍝ョ敾閸氬牏瀹虫慨鏃€澧妴?// 瀵偓娴犳挸顫欓幍妯圭窗閸愯崵绮ㄦ穱婵婄槈闁叉埊绱濋獮鍏呯波婵梹澧稉宥勭窗閸愯崵绮ㄩ弬棰佺箽鐠囦線鍣鹃敍灞藉涧閸忎浇顔忛崙蹇撶毌瀹稿弶婀佹禒鎾茬秴閵?
+// CreateOrder 创建永续合约订单。
+// 完整流程：校验请求、规整单向持仓意图、风控预估、构建订单，再在事务内冻结保证金、提交撮合并结算成交。
 func (s *PerpetualOrderService) CreateOrder(userID uint64, req PerpetualCreateOrderRequest, markPrice float64) (*model.PerpetualOrder, error) {
 	if userID == 0 {
 		return nil, errors.New("user id required")
 	}
 	req = normalizePerpetualOrderRequest(req)
+
+	// 单向持仓反手：开仓数量超过反向持仓时，先全平反向持仓，再用剩余数量反向开仓，
+	// 保证"开多/开空"始终能下单，最终净持仓即用户选择的方向。
+	if !req.ReduceOnly {
+		if reversed, order, rerr := s.tryReversePosition(userID, req, markPrice); reversed {
+			return order, rerr
+		}
+	}
+
 	contract, err := s.validateOrderRequest(req, markPrice)
 	if err != nil {
 		return nil, err
@@ -143,7 +161,7 @@ func (s *PerpetualOrderService) CreateOrder(userID uint64, req PerpetualCreateOr
 			return err
 		}
 		if !req.ReduceOnly {
-			// 瀵偓娴犳捇娅庢禍鍡楀灥婵绻氱拠渚€鍣鹃敍宀冪箷鐟曚線顣╅悾娆庣缁楁梹瀵?taker 鐠愬湱宸兼导鎵暬閻ㄥ嫭澧滅紒顓″瀭閵?			// 闂勬劒鐜崡鏇熸付缂佸牆褰查懗鑺ュ瘻 maker 鐠愬湱宸奸幋鎰唉閿涘奔绲炬０鍕殌 taker 鐠愬湱鏁ら崣顖欎簰闁灝鍘ら幋鎰唉閸氬氦澶勯幋宄板讲閻劋绻氱拠渚€鍣剧悮顐ｅ⒏閹存劘绀嬮弫鑸偓?
+			// 非平仓单需要预先冻结初始保证金与预估手续费，taker 还要额外预留吃单成本。
 			estimatedFee := s.calcTradeFee(contract, estimate.Notional, false)
 			if account.AvailableMargin < estimate.InitialMargin+estimatedFee {
 				return errors.New("perpetual available margin insufficient for margin and fee")
@@ -160,7 +178,7 @@ func (s *PerpetualOrderService) CreateOrder(userID uint64, req PerpetualCreateOr
 			return err
 		}
 		if req.Type == model.PerpetualOrderTypeMarket && len(result.Trades) == 0 {
-			return errors.New("閻╂ê褰涘ù浣稿З閹傜瑝鐡掔绱濈敮鍌欑幆閸楁洘婀幋鎰唉")
+			return errors.New("永续市价单未能成交：对手盘深度不足")
 		}
 		if err := s.settleEngineTradesTx(tx, contract, result.Trades, result.MakerOrders, affectedUsers); err != nil {
 			return err
@@ -172,6 +190,10 @@ func (s *PerpetualOrderService) CreateOrder(userID uint64, req PerpetualCreateOr
 	})
 	if err != nil {
 		return nil, err
+	}
+	// 每个订单成交后只给下单用户发一条汇总成交通知（bot 不发），避免逐笔成交刷屏。
+	if order.DealAmount > 0 && !isPerpetualSimUser(userID) {
+		s.notifyPerpetualOrderFilled(order)
 	}
 	s.pushPerpetualOrderUpdate(userID, order)
 	s.pushPerpetualDepth(contract.Symbol)
@@ -187,7 +209,7 @@ func (s *PerpetualOrderService) CreateOrder(userID uint64, req PerpetualCreateOr
 	return order, nil
 }
 
-// ReloadOpenLimitOrdersToEngine 閹稿鍨卞鐑樻闂傚瓨浠径宥嗘缂侇參妾烘禒宄扮秼閸撳秴顫欓幍妯哄煂閹绢喖鎮庡鏇熸惛閵?// 鐠囥儲鏌熷▔鏇氱窗闁插秵鏌婄挧鐗堟尦閸氬牆绱╅幙搴礉閼板奔绗夐弰顖滄纯閹恒儲濡哥拋銏犲礋婵夌偠绻樼拋銏犲礋缁ㄥ尅绱辨俊鍌涚亯閸樺棗褰堕弫鐗堝祦闁插苯鐡ㄩ崷銊ゆ唉閸欏娲忛崣锝忕礉娴兼艾婀幁銏狀槻閺冭埖鎸抽崥鍫濊嫙缂佹挾鐣婚妴?
+// ReloadOpenLimitOrdersToEngine 服务启动时把数据库中未完成的限价单恢复到内存撮合引擎。
 func (s *PerpetualOrderService) ReloadOpenLimitOrdersToEngine() error {
 	var orders []model.PerpetualOrder
 	err := s.orderRepo.DB().
@@ -240,7 +262,7 @@ func (s *PerpetualOrderService) ReloadOpenLimitOrdersToEngine() error {
 	return nil
 }
 
-// isReloadablePerpetualStatus 閸掋倖鏌囬悩鑸碘偓浣规Ц閸氾缚绮涚仦鐐扮艾闂団偓鐟曚焦浠径宥堢箻鐠併垹宕熺花璺ㄦ畱瑜版挸澧犳慨鏃€澧妴?
+// isReloadablePerpetualStatus 判断订单状态是否可恢复到内存订单簿。
 func isReloadablePerpetualStatus(status model.PerpetualOrderStatus) bool {
 	return status == model.PerpetualOrderStatusWaiting ||
 		status == model.PerpetualOrderStatusPartial ||
@@ -248,8 +270,55 @@ func isReloadablePerpetualStatus(status model.PerpetualOrderStatus) bool {
 		status == model.PerpetualOrderStatus(9)
 }
 
-// normalizeSinglePositionIntent 閹稿宕熼崥鎴炲瘮娴犳挻膩瀵繋鎱ㄥ锝囨暏閹磋渹绗呴崡鏇熷壈閸ヤ勘鈧?// 閸楁洖鎮滈幐浣风波娑撳绱濋崥灞肩閻劍鍩涢崥灞肩閸氬牏瀹抽崣顏勫帒鐠侀晲绻氶悾娆庣娑擃亪娼梿鑸垫煙閸氭垳绮ㄦ担宥忕幢
-// 婵″倹鐏夐悽銊﹀煕閻劉鈧粌绱戠粚琛♀偓婵嗗箵閹垫挸鍑￠張澶婎樋娴犳搫绱濋幋鏍暏閳ユ粌绱戞径姘ｂ偓婵嗗箵閹垫挸鍑￠張澶屸敄娴犳搫绱濇稉鏃€鏆熼柌蹇庣瑝鐡掑懓绻冨鍙夋箒娴犳挷缍呴敍?// 閸氬海顏导姘Ω鐎瑰啳鍤滈崝銊ㄦ祮閹存劕顕惔鏃€鏌熼崥鎴犳畱閸欘亜鍣烘禒鎾抽挬娴犳挸宕熼敍宀勪缉閸忓秴鎮撻弮鏈甸獓閻㈢喎顦挎禒鎾虫嫲缁岃桨绮ㄩ妴?
+// tryReversePosition 处理单向持仓模式下的反手下单。
+// 当开仓数量超过反向持仓时：先全平反向持仓，再用剩余数量反向开仓。
+// 返回 reversed=true 表示本次下单已由反手流程接管，调用方应直接返回其结果。
+// 递归安全：拆出的平仓单 ReduceOnly=true 不会再进入反手；开仓单执行时反向持仓已清空。
+func (s *PerpetualOrderService) tryReversePosition(userID uint64, req PerpetualCreateOrderRequest, markPrice float64) (bool, *model.PerpetualOrder, error) {
+	oppositeSide := oppositePerpetualPositionSide(req.PositionSide)
+	if oppositeSide == "" {
+		return false, nil, nil
+	}
+	oppositePos, err := s.getActivePosition(userID, req.Symbol, oppositeSide)
+	if err != nil {
+		return false, nil, err
+	}
+	if oppositePos == nil || oppositePos.Amount <= 0 {
+		return false, nil, nil // 无反向持仓，按普通开仓处理
+	}
+	if req.Amount <= oppositePos.Amount+1e-9 {
+		return false, nil, nil // 数量不超过反向持仓，交给 normalizeSinglePositionIntent 按平仓处理
+	}
+
+	// 第一步：全平反向持仓。
+	closeReq := req
+	closeReq.PositionSide = oppositeSide
+	closeReq.ReduceOnly = true
+	closeReq.Amount = oppositePos.Amount
+	closeOrder, err := s.CreateOrder(userID, closeReq, markPrice)
+	if err != nil {
+		return true, nil, err
+	}
+
+	// 平仓若未完全成交（盘口深度不足），不再反向开仓，避免剩余开仓单又被转成平仓。
+	if stillOpp, _ := s.getActivePosition(userID, req.Symbol, oppositeSide); stillOpp != nil && stillOpp.Amount > 0 {
+		return true, closeOrder, nil
+	}
+
+	// 第二步：用剩余数量反向开仓。
+	openReq := req
+	openReq.ReduceOnly = false
+	openReq.Amount = req.Amount - oppositePos.Amount
+	openOrder, err := s.CreateOrder(userID, openReq, markPrice)
+	if err != nil {
+		// 反向开仓的尾量过小或保证金不足时，保留已完成的平仓结果，不阻塞用户。
+		return true, closeOrder, nil
+	}
+	return true, openOrder, nil
+}
+
+// normalizeSinglePositionIntent 规整单向持仓模式下的下单意图。
+// 单向持仓时，与持仓方向相反的下单会被转换为对该持仓的平仓（ReduceOnly）。
 func (s *PerpetualOrderService) normalizeSinglePositionIntent(userID uint64, req PerpetualCreateOrderRequest) (PerpetualCreateOrderRequest, error) {
 	if req.ReduceOnly {
 		return req, nil
@@ -266,7 +335,7 @@ func (s *PerpetualOrderService) normalizeSinglePositionIntent(userID uint64, req
 		return req, nil
 	}
 	if req.Amount > oppositePosition.Amount+1e-9 {
-		return req, errors.New("閸楁洖鎮滈幐浣风波濡€崇础閺嗗倷绗夐弨顖涘瘮娑撯偓缁楁棁顓归崡鏇炴倱閺冭泛閽╂禒鎾宠嫙閸欏秴鎮滃鈧禒鎿勭礉鐠囧嘲鍘涢獮铏竴瀹稿弶婀佹禒鎾茬秴")
+		return req, errors.New("平仓数量超过反向持仓可平数量")
 	}
 	req.ReduceOnly = true
 	req.PositionSide = oppositeSide
@@ -275,7 +344,7 @@ func (s *PerpetualOrderService) normalizeSinglePositionIntent(userID uint64, req
 	return req, nil
 }
 
-// getActivePosition 閺屻儴顕楅棃鐐烘祩娴犳挷缍呴敍灞借嫙閸忕厧顔愭禒鎾茬秴娑撳秴鐡ㄩ崷銊ф畱閹懎鍠岄妴?
+// getActivePosition 查询用户在指定交易对和方向上的有效持仓。
 func (s *PerpetualOrderService) getActivePosition(userID uint64, symbol string, side model.PerpetualPositionSide) (*model.PerpetualPosition, error) {
 	position, err := s.positionRepo.GetOne(userID, symbol, side)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -290,7 +359,7 @@ func (s *PerpetualOrderService) getActivePosition(userID uint64, symbol string, 
 	return position, nil
 }
 
-// oppositePerpetualPositionSide 鏉╂柨娲栫紒娆忕暰娴犳挷缍呴弬鐟版倻閻ㄥ嫬寮介崥鎴炴煙閸氭垯鈧?
+// oppositePerpetualPositionSide 返回与给定持仓方向相反的方向。
 func oppositePerpetualPositionSide(side model.PerpetualPositionSide) model.PerpetualPositionSide {
 	if side == model.PerpetualPositionSideLong {
 		return model.PerpetualPositionSideShort
@@ -301,7 +370,8 @@ func oppositePerpetualPositionSide(side model.PerpetualPositionSide) model.Perpe
 	return ""
 }
 
-// CancelOrder 閹俱倝鏀㈠鍝ョ敾閸氬牏瀹宠ぐ鎾冲婵梹澧妴?// 閺堫亝鍨氭禍銈呯磻娴犳挻鏆熼柌蹇擃嚠鎼存梻娈戦崘鑽ょ波娣囨繆鐦夐柌鎴滅窗闁插﹥鏂侀崶鐐插讲閻劋绻氱拠渚€鍣鹃敍宀勫劥閸掑棙鍨氭禍銈堫吂閸楁洖鍘戠拋鍛婃寵闁库偓閸撯晙缍戦弫浼村櫤閵?
+// CancelOrder 撤销永续合约委托。
+// 校验订单归属与状态后，从内存订单簿移除并退还冻结保证金，同时推送盘口和用户数据刷新。
 func (s *PerpetualOrderService) CancelOrder(userID uint64, orderID uint) (*model.PerpetualOrder, error) {
 	if userID == 0 || orderID == 0 {
 		return nil, errors.New("order identity required")
@@ -345,7 +415,7 @@ func (s *PerpetualOrderService) CancelOrder(userID uint64, orderID uint) (*model
 				Amount:     releaseMargin,
 				RefType:    "order",
 				RefID:      order.ID,
-				Remark:     "市价委托未成交部分释放预冻结保证金",
+				Remark:     "撤单释放预冻结保证金",
 			}); err != nil {
 				return err
 			}
@@ -362,7 +432,8 @@ func (s *PerpetualOrderService) CancelOrder(userID uint64, orderID uint) (*model
 	return &canceled, nil
 }
 
-// settleEngineTradesTx 缂佹挾鐣婚幘顔兼値瀵洘鎼告潻鏂挎礀閻ㄥ嫭鍨氭禍銈囩波閺嬫嚎鈧?// 濮ｅ繒鐟幋鎰唉娴兼艾鍨庨崚顐ょ波缁犳ぞ鎷遍弬纭咁吂閸楁洖鎷伴崡鏍ㄦ煙鐠併垹宕熼敍宀冾吂閸楁洘婀伴煬顐㈠枀鐎规碍妲稿鈧禒鎾圭箷閺勵垰閽╂禒鎾扁偓?
+// settleEngineTradesTx 在事务中结算撮合产生的成交。
+// 逐笔写入成交、更新双方订单与持仓、计算手续费与已实现盈亏，并推送成交与盘口。
 func (s *PerpetualOrderService) settleEngineTradesTx(
 	tx *gorm.DB,
 	contract *model.PerpetualContract,
@@ -411,9 +482,8 @@ func (s *PerpetualOrderService) settleEngineTradesTx(
 			return err
 		}
 		s.pushPerpetualTrade(item)
-		buyOrder := s.mustGetPerpetualOrderTx(tx, trade.BuyID)
-		sellOrder := s.mustGetPerpetualOrderTx(tx, trade.SellID)
-		s.createPerpetualTradeNotifications(item, buyOrder, sellOrder)
+		// 成交通知按"每个订单一条"在下单流程末尾统一发送，这里不再逐笔成交发通知，
+		// 避免一个市价单吃掉多档做市挂单时给用户刷出大量通知。
 
 		if trade.BuyerID > 0 {
 			affectedUsers[trade.BuyerID] = true
@@ -432,7 +502,7 @@ func (s *PerpetualOrderService) settleEngineTradesTx(
 	return nil
 }
 
-// settleMatchedOrderTx 閺嶈宓佺拋銏犲礋閻?ReduceOnly 閺嶅洩顔囬柅澶嬪瀵偓娴犳挾绮ㄧ粻妤佸灗楠炲厖绮ㄧ紒鎾剁暬閵?
+// settleMatchedOrderTx 在事务中结算单笔撮合订单，按 ReduceOnly 区分开仓与平仓。
 func (s *PerpetualOrderService) settleMatchedOrderTx(
 	tx *gorm.DB,
 	contract *model.PerpetualContract,
@@ -455,7 +525,7 @@ func (s *PerpetualOrderService) settleMatchedOrderTx(
 	return s.settleMatchedOrderOpenTx(tx, contract, &order, price, amount, fee)
 }
 
-// settleMatchedOrderOpenTx 閹跺﹣绔寸粭鏂跨磻娴犳挻鍨氭禍銈呭晸閸忋儲瀵旀禒鎿勭礉楠炶埖濡哥€电懓绨查崘鑽ょ波娣囨繆鐦夐柌鎴ｆ祮娑撶儤瀵旀禒鎾茬箽鐠囦線鍣鹃妴?
+// settleMatchedOrderOpenTx 结算开仓成交：更新持仓均价、数量、保证金，并刷新强平价。
 func (s *PerpetualOrderService) settleMatchedOrderOpenTx(
 	tx *gorm.DB,
 	contract *model.PerpetualContract,
@@ -494,7 +564,8 @@ func (s *PerpetualOrderService) settleMatchedOrderOpenTx(
 		position.Leverage = CalcPerpetualEffectiveLeverage(position.PositionNotional, position.PositionMargin)
 		position.LiquidationPrice = CalcPerpetualLiquidationPriceByMargin(position.EntryPrice, position.Amount, position.PositionMargin, position.MaintenanceMargin, position.PositionSide)
 	} else if position.Amount <= 0 {
-		// 瀹告彃鍙忛獮宕囨畱娴犳挷缍呯拋鏉跨秿娴犲秴褰?user_id + symbol + position_side 閸烆垯绔寸槐銏犵穿缁撅附娼妴?		// 閸愬秵顐煎鈧崥灞炬煙閸氭垳绮ㄦ担宥嗘韫囧懘銆忔径宥囨暏閸樼喕顔囪ぐ鏇礉娑撳秷鍏橀柌宥嗘煀閹绘帒鍙嗘稉鈧弶鈩冩煀娴犳挷缍呴妴?		position.MarginMode = order.MarginMode
+		// 持仓不存在时按 user_id + symbol + position_side 新建一条持仓记录。
+		position.MarginMode = order.MarginMode
 		position.Leverage = order.Leverage
 		position.Amount = amount
 		position.EntryPrice = price
@@ -553,7 +624,7 @@ func (s *PerpetualOrderService) settleMatchedOrderOpenTx(
 	return s.createFeeFlowTx(tx, contract, order, fee, "限价开仓成交手续费")
 }
 
-// settleMatchedOrderCloseTx 缂佹挾鐣绘稉鈧粭鏃堟娴犲嘲閽╂禒鎾村灇娴溿們鈧?// 楠炲厖绮ㄦ导姘櫤鐏忔垳绮ㄦ担宥冣偓渚€鍣撮弨鎯ь嚠鎼存梹瀵旀禒鎾茬箽鐠囦線鍣鹃敍灞借嫙閹跺﹤鍑＄€圭偟骞囬惄鍫滅碍閸愭瑥鍙嗛崥鍫㈠鐠愶附鍩涢妴?
+// settleMatchedOrderCloseTx 结算平仓成交：扣减持仓、释放保证金、计算并入账已实现盈亏。
 func (s *PerpetualOrderService) settleMatchedOrderCloseTx(
 	tx *gorm.DB,
 	contract *model.PerpetualContract,
@@ -581,19 +652,15 @@ func (s *PerpetualOrderService) settleMatchedOrderCloseTx(
 	position.RealizedPnl += realizedPnl
 	position.MarkPrice = settlement.RemainingMarkPrice
 	if settlement.PositionFullyClosed {
-		position.PositionNotional = settlement.RemainingNotional
-		position.PositionMargin = settlement.RemainingMargin
-		position.MaintenanceMargin = settlement.MaintenanceMargin
-		position.UnrealizedPnl = settlement.UnrealizedPnl
-		position.LiquidationPrice = settlement.LiquidationPrice
-		// 鐎瑰苯鍙忛獮鍏呯波閺冩湹绻氶悾娆庣波娴ｅ秷顔囪ぐ鏇炶嫙閹跺﹥鏆熼柌蹇旂闂嗚绱濋柆鍨帳鏉烆垰鍨归梽銈堫唶瑜版洜鎴风紒顓炲窗閻劌鏁稉鈧槐銏犵穿閵?
-		if err := s.positionRepo.SaveTx(tx, position); err != nil {
-			return err
-		}
+		// 全平：先取消该方向的触发单，再物理删除持仓记录（主流做法，保持持仓表干净）。
+		// 已实现盈亏与释放保证金已通过下方资金流水入账，不依赖持仓行保留。
 		if s.triggerRepo != nil {
 			if err := s.triggerRepo.CancelByPositionTx(tx, order.UserID, order.Symbol, order.PositionSide); err != nil {
 				return err
 			}
+		}
+		if err := s.positionRepo.DeleteTx(tx, position); err != nil {
+			return err
 		}
 	} else {
 		position.PositionMargin = settlement.RemainingMargin
@@ -634,14 +701,14 @@ func (s *PerpetualOrderService) settleMatchedOrderCloseTx(
 		Amount:     realizedPnl,
 		RefType:    "trade",
 		RefID:      order.ID,
-		Remark:     "楠炲厖绮ㄩ幋鎰唉閿涘瞼绮ㄧ粻妤€鍑＄€圭偟骞囬惄鍫滅碍",
+		Remark:     "平仓成交，结算已实现盈亏",
 	}); err != nil {
 		return err
 	}
 	return s.createFeeFlowTx(tx, contract, order, fee, "平仓成交手续费")
 }
 
-// createTriggerOrdersForFillTx 娑撳搫绱戞禒鎾村灇娴溿倖鏆熼柌蹇曟晸閹存劖顒涢惄鍫燁剾閹圭喐娼禒璺哄礋閵?// 閺夆€叉閸楁洘鏆熼柌蹇氱闂呭繐鐤勯梽鍛灇娴溿倖鏆熼柌蹇ョ礉闁灝鍘ら梽鎰幆瀵偓娴犳捇鍎撮崚鍡樺灇娴溿倖妞傞幓鎰缂佹瑦婀幋鎰唉閺佷即鍣虹拋鍓х枂楠炲厖绮ㄧ憴锕€褰傞妴?
+// createTriggerOrdersForFillTx 成交后根据下单携带的止盈止损价创建触发单。
 func (s *PerpetualOrderService) createTriggerOrdersForFillTx(tx *gorm.DB, order *model.PerpetualOrder, entryPrice float64, amount float64) error {
 	if s.triggerRepo == nil || order == nil || order.ReduceOnly || amount <= 0 {
 		return nil
@@ -679,7 +746,7 @@ func (s *PerpetualOrderService) createTriggerOrdersForFillTx(tx *gorm.DB, order 
 	return nil
 }
 
-// reloadWaitingTriggerOrders 娴犲孩鏆熼幑顔肩氨閹垹顦查崗銊╁劥缁涘绶熺憴锕€褰傞弶鈥叉閸楁洖鍩岄崘鍛摠鐟欙箑褰傛稉顓炵妇閵?// 閺佺増宓佹惔鎾圭鐠愶絾瀵旀稊鍛閸滃矂鍣搁崥顖涗划婢跺稄绱濇禒閿嬬壐閺囧瓨鏌婇弮璺哄涧閹殿偅寮块崘鍛摠閿涘奔绗夐崑姘槨濞嗏剝鐓＄悰銊ｂ偓?
+// reloadWaitingTriggerOrders 启动时把数据库中等待触发的触发单加载到内存索引。
 func (s *PerpetualOrderService) reloadWaitingTriggerOrders() {
 	if s.triggerRepo == nil {
 		return
@@ -700,7 +767,7 @@ func (s *PerpetualOrderService) reloadWaitingTriggerOrders() {
 	s.triggerMu.Unlock()
 }
 
-// reloadWaitingTriggerOrdersForSymbol 娴犲孩鏆熼幑顔肩氨閸掗攱鏌婇崡鏇氶嚋閸氬牏瀹抽惃鍕搼瀵板懓袝閸欐垶娼禒璺哄礋閵?// 閺傛澘顤冮妴浣稿絿濞戝牄鈧浇袝閸欐垶娼禒璺哄礋閸氬骸褰ч崚閿嬫煀鐎电懓绨叉禍銈嗘鐎电櫢绱濋柆鍨帳妫版垹绠掗柌宥呯紦閸忋劑鍎撮崘鍛摠缁便垹绱╅妴?
+// reloadWaitingTriggerOrdersForSymbol 按交易对重新加载等待触发的触发单到内存。
 func (s *PerpetualOrderService) reloadWaitingTriggerOrdersForSymbol(symbol string) {
 	if s.triggerRepo == nil || symbol == "" {
 		return
@@ -714,7 +781,7 @@ func (s *PerpetualOrderService) reloadWaitingTriggerOrdersForSymbol(symbol strin
 	s.triggerMu.Unlock()
 }
 
-// snapshotWaitingTriggerOrders 鏉╂柨娲栭弻鎰嚋閸氬牏瀹冲鍛靶曢崣鎴炴蒋娴犺泛宕熼惃鍕敶鐎涙ê鎻╅悡褋鈧?
+// snapshotWaitingTriggerOrders 复制内存中等待触发的触发单快照，避免持锁执行回调。
 func (s *PerpetualOrderService) snapshotWaitingTriggerOrders(symbol string) []model.PerpetualTriggerOrder {
 	s.triggerMu.RLock()
 	defer s.triggerMu.RUnlock()
@@ -722,7 +789,7 @@ func (s *PerpetualOrderService) snapshotWaitingTriggerOrders(symbol string) []mo
 	return append([]model.PerpetualTriggerOrder(nil), list...)
 }
 
-// CheckAndTriggerOrders 閺嶈宓侀張鈧弬鎷岊攽閹懍鐜弽鍏碱梾閺屻儱鑻熺憴锕€褰傚銏㈡畅濮濄垺宕弶鈥叉閸楁洏鈧?// 鐟欙箑褰傞崥搴濈窗閻㈢喐鍨氶崣顏勫櫤娴犳挸绔舵禒宄伴挬娴犳挸顫欓幍姗堢幢婵″倹鐏夐惄妯哄經濞翠礁濮╅幀褌绗夌搾绛圭礉閺夆€叉閸楁洑绻氶幐浣虹搼瀵板懐濮搁幀渚婄礉娑撳顐兼禒閿嬬壐閺囧瓨鏌婄紒褏鐢荤亸婵婄槸閵?
+// CheckAndTriggerOrders 根据最新标记价检查并触发满足条件的止盈止损单。
 func (s *PerpetualOrderService) CheckAndTriggerOrders(symbol string, price float64) {
 	if s.triggerRepo == nil || symbol == "" || price <= 0 {
 		return
@@ -760,7 +827,6 @@ func (s *PerpetualOrderService) CheckAndTriggerOrders(symbol string, price float
 	}
 }
 
-// createTriggeredCloseOrder 閺嶈宓侀弶鈥叉閸楁洖鍨卞鍝勫涧閸戝繋绮ㄧ敮鍌欑幆楠炲厖绮ㄦ慨鏃€澧妴?
 // UpdateMarkPriceAndTrigger 使用最新标记价格刷新持仓风控，并检查止盈止损条件单。
 // 标记价格是永续合约风控口径，未实现盈亏、强平距离、止盈止损触发都应统一使用它。
 func (s *PerpetualOrderService) UpdateMarkPriceAndTrigger(symbol string, markPrice float64) error {
@@ -801,6 +867,7 @@ func (s *PerpetualOrderService) UpdateMarkPriceAndTrigger(symbol string, markPri
 	return nil
 }
 
+// createTriggeredCloseOrder 触发后按市价创建对应的平仓委托。
 func (s *PerpetualOrderService) createTriggeredCloseOrder(trigger *model.PerpetualTriggerOrder, price float64) (*model.PerpetualOrder, error) {
 	if trigger == nil {
 		return nil, errors.New("trigger order required")
@@ -829,7 +896,6 @@ func (s *PerpetualOrderService) createTriggeredCloseOrder(trigger *model.Perpetu
 	}, price)
 }
 
-// isValidTriggerPrice 閺嶏繝鐛欏銏㈡畅濮濄垺宕禒閿嬬壐閺勵垰鎯佺粭锕€鎮庢径姘扁敄閺傜懓鎮滈妴?
 // liquidatePosition 对已经触发强平价的仓位执行系统强平。
 // 强平复用只减仓市价平仓链路，保证仓位、账户、成交、资金流水和消息推送保持同一套结算逻辑。
 func (s *PerpetualOrderService) liquidatePosition(position model.PerpetualPosition, markPrice float64) error {
@@ -952,6 +1018,7 @@ func isPerpetualPositionLiquidatable(position model.PerpetualPosition, markPrice
 	return markPrice <= position.LiquidationPrice
 }
 
+// isValidTriggerPrice 校验触发价是否合法。
 func isValidTriggerPrice(side model.PerpetualPositionSide, triggerType model.PerpetualTriggerType, entryPrice float64, triggerPrice float64) bool {
 	if entryPrice <= 0 || triggerPrice <= 0 {
 		return false
@@ -968,7 +1035,7 @@ func isValidTriggerPrice(side model.PerpetualPositionSide, triggerType model.Per
 	return triggerPrice < entryPrice
 }
 
-// shouldTriggerPerpetualOrder 閸掋倖鏌囪ぐ鎾冲娴犻攱鐗搁弰顖氭儊鏉堟儳鍩岄弶鈥叉閸楁洝袝閸欐垳鐜妴?
+// shouldTriggerPerpetualOrder 判断给定标记价是否满足触发单的触发条件。
 func shouldTriggerPerpetualOrder(trigger model.PerpetualTriggerOrder, price float64) bool {
 	if price <= 0 || trigger.TriggerPrice <= 0 {
 		return false
@@ -985,7 +1052,7 @@ func shouldTriggerPerpetualOrder(trigger model.PerpetualTriggerOrder, price floa
 	return price <= trigger.TriggerPrice
 }
 
-// releaseMarketUnfilledMarginTx 闁插﹥鏂佺敮鍌欑幆瀵偓娴犳挻婀幋鎰唉闁劌鍨庣€电懓绨查惃鍕暕閸愯崵绮ㄦ穱婵婄槈闁叉垯鈧?// 鐢倷鐜崡鏇炲涧閸氬啫缍嬮崜宥堫吂閸楁洜缈卞鍙夋箒鐎佃澧滈惄姗堢礉娑撳秳绱伴幎濠傚⒖娴ｆ瑦鏆熼柌蹇曟埛缂侇厽瀵曢崗銉吂閸楁洜缈遍妴?
+// releaseMarketUnfilledMarginTx 释放市价单未成交部分占用的保证金。
 func (s *PerpetualOrderService) releaseMarketUnfilledMarginTx(tx *gorm.DB, contract *model.PerpetualContract, order *model.PerpetualOrder) error {
 	releaseMargin := s.calcRemainingFrozenMargin(order)
 	if releaseMargin <= 0 {
@@ -1006,7 +1073,7 @@ func (s *PerpetualOrderService) releaseMarketUnfilledMarginTx(tx *gorm.DB, contr
 	})
 }
 
-// executeMarketOpenTx 閹笛嗩攽鐢倷鐜鈧禒鎾扁偓?// 瑜版挸澧犳い鍦窗閻ㄥ嫬绔舵禒宄板礋閹稿澧犵粩顖欑炊閸忋儳娈戦弽鍥唶娴犻娲块幒銉﹀灇娴溿倧绱濋悽銊ょ艾閸忓牊澧﹂柅姘壋韫囧啩绗熼崝锟犳４閻滎垬鈧?
+// executeMarketOpenTx 在事务中执行市价开仓。
 func (s *PerpetualOrderService) executeMarketOpenTx(tx *gorm.DB, contract *model.PerpetualContract, order *model.PerpetualOrder, estimate *PerpetualRiskEstimate) error {
 	if order.ReduceOnly {
 		return errors.New("市价平仓应使用平仓结算流程")
@@ -1106,7 +1173,7 @@ func (s *PerpetualOrderService) executeMarketOpenTx(tx *gorm.DB, contract *model
 	return tx.Save(order).Error
 }
 
-// executeMarketCloseTx 閹笛嗩攽鐢倷鐜獮鍏呯波閵?// 鐢倷鐜獮鍏呯波娑撳秷绻橀崗銉︽尦閸氬牐顓归崡鏇犵勘閿涘瞼娲块幒銉﹀瘻瑜版挸澧犻弽鍥唶娴犲嘲鍣虹亸鎴滅波娴ｅ秴鑻熺紒鎾剁暬閻╁牅绨妴?
+// executeMarketCloseTx 在事务中执行市价平仓。
 func (s *PerpetualOrderService) executeMarketCloseTx(tx *gorm.DB, contract *model.PerpetualContract, order *model.PerpetualOrder, closePrice float64) error {
 	if !order.ReduceOnly {
 		return errors.New("market close requires reduce only")
@@ -1157,7 +1224,7 @@ func (s *PerpetualOrderService) executeMarketCloseTx(tx *gorm.DB, contract *mode
 	return tx.Save(order).Error
 }
 
-// calcTradeFee 閺嶈宓侀幋鎰唉鐟欐帟澹婄拋锛勭暬閹靛鐢荤拹骞库偓?// maker 娴ｈ法鏁ら幐鍌氬礋鐠愬湱宸奸敍瀹糰ker 娴ｈ法鏁ら崥鍐ㄥ礋鐠愬湱宸奸敍娑樼娴犲嘲宕熸径鈺冨姧閹?taker 婢跺嫮鎮婇妴?
+// calcTradeFee 计算成交手续费：maker 用 maker 费率，taker 用 taker 费率。
 func (s *PerpetualOrderService) calcTradeFee(contract *model.PerpetualContract, notional float64, maker bool) float64 {
 	if contract == nil || notional <= 0 {
 		return 0
@@ -1172,7 +1239,7 @@ func (s *PerpetualOrderService) calcTradeFee(contract *model.PerpetualContract, 
 	return notional * rate
 }
 
-// createFeeFlowTx 閸愭瑥鍙嗗鍝ョ敾閸氬牏瀹抽幍瀣敾鐠愮绁柌鎴炵ウ濮樻番鈧?
+// createFeeFlowTx 写入手续费资金流水。
 func (s *PerpetualOrderService) createFeeFlowTx(tx *gorm.DB, contract *model.PerpetualContract, order *model.PerpetualOrder, fee float64, remark string) error {
 	if fee <= 0 {
 		return nil
@@ -1189,7 +1256,7 @@ func (s *PerpetualOrderService) createFeeFlowTx(tx *gorm.DB, contract *model.Per
 	})
 }
 
-// pushPerpetualDepth 閹恒劑鈧焦妗堢紒顓炴値缁撅妇瀚粩瀣吂閸楁洜缈卞ǎ鍗炲閵?
+// pushPerpetualDepth 推送永续合约订单簿深度。
 func (s *PerpetualOrderService) pushPerpetualDepth(symbol string) {
 	if s.wsManager == nil || symbol == "" {
 		return
@@ -1199,15 +1266,33 @@ func (s *PerpetualOrderService) pushPerpetualDepth(symbol string) {
 	_ = push.SendPerpetualDepth(s.wsManager, symbol, bids, asks)
 }
 
-// pushPerpetualTrade 閹恒劑鈧焦妗堢紒顓炴値缁撅附鍨氭禍銈嗘缂佸棛绮伴崗顒€绱戠悰灞惧剰妫版垿浜鹃妴?
+// pushPerpetualTrade 推送永续合约最新成交，并喂给 K 线工作器。
 func (s *PerpetualOrderService) pushPerpetualTrade(trade *model.PerpetualTrade) {
-	if s.wsManager == nil || trade == nil || trade.Symbol == "" {
+	if trade == nil || trade.Symbol == "" {
+		return
+	}
+	// 把成交喂给永续 K 线工作器，驱动实时聚合、WS 推送与 InfluxDB 持久化。
+	perpetualKline.PushTrade(trade.Symbol, trade.Price, trade.Amount)
+	if s.wsManager == nil {
 		return
 	}
 	push.SendPerpetualTrade(s.wsManager, trade.Symbol, trade)
+	s.pushPerpetualTicker(trade)
 }
 
-// mustGetPerpetualOrderTx 閸︺劋绨ㄩ崝鈥冲敶鐠囪褰囩拋銏犲礋閿涘瞼鏁ゆ禍搴㈠Ω閹存劒姘﹀☉鍫熶紖缂堟槒鐦ч幋鎰磻娴犳挻鍨ㄩ獮鍏呯波鐠囶厺绠熼妴?
+// pushPerpetualTicker 推送永续合约行情摘要，驱动前端 24H、标记价、资金费率等实时数据。
+func (s *PerpetualOrderService) pushPerpetualTicker(trade *model.PerpetualTrade) {
+	if s.wsManager == nil || s.marketSvc == nil || trade == nil || trade.Symbol == "" {
+		return
+	}
+	ticker, err := s.marketSvc.BuildTickerFromTrade(trade)
+	if err != nil {
+		return
+	}
+	push.SendPerpetualTicker(s.wsManager, trade.Symbol, ticker)
+}
+
+// mustGetPerpetualOrderTx 在事务中按订单 ID 读取订单，失败返回 nil。
 func (s *PerpetualOrderService) mustGetPerpetualOrderTx(tx *gorm.DB, orderID uint) *model.PerpetualOrder {
 	if tx == nil || orderID == 0 {
 		return nil
@@ -1219,13 +1304,32 @@ func (s *PerpetualOrderService) mustGetPerpetualOrderTx(tx *gorm.DB, orderID uin
 	return &order
 }
 
-// createPerpetualTradeNotifications 娑撶儤妗堢紒顓炴値缁撅附鍨氭禍銈呭蓟閺傜懓鍨卞铏圭彲閸愬懏绉烽幁顖樷偓?
+// notifyPerpetualOrderFilled 在订单成交后给下单用户发送一条汇总成交通知。
+// 按订单维度发送（而非逐笔成交），避免一个市价单吃掉多档挂单时刷出大量未读消息。
+func (s *PerpetualOrderService) notifyPerpetualOrderFilled(order *model.PerpetualOrder) {
+	if s.notificationSvc == nil || order == nil || order.DealAmount <= 0 {
+		return
+	}
+	avgPrice := order.DealValue / order.DealAmount
+	_, _ = s.notificationSvc.Create(notificationService.CreateNotificationRequest{
+		UserID:  order.UserID,
+		Type:    notificationModel.NotificationTypeTrade,
+		Level:   notificationModel.NotificationLevelSuccess,
+		Title:   perpetualOrderActionTitle(order, "永续订单成交"),
+		Content: fmt.Sprintf("%s 成交数量 %.8f，成交均价 %.8f。", order.Symbol, order.DealAmount, avgPrice),
+		BizType: "perpetual_order",
+		BizID:   order.ID,
+		Symbol:  order.Symbol,
+	})
+}
+
+// createPerpetualTradeNotifications 为成交双方创建成交通知。
 func (s *PerpetualOrderService) createPerpetualTradeNotifications(trade *model.PerpetualTrade, buyOrder *model.PerpetualOrder, sellOrder *model.PerpetualOrder) {
 	if s.notificationSvc == nil || trade == nil {
 		return
 	}
 	content := fmt.Sprintf("%s 永续成交，价格 %.8f，数量 %.8f，名义价值 %.8f。", trade.Symbol, trade.Price, trade.Amount, trade.Notional)
-	if trade.BuyerID > 0 {
+	if trade.BuyerID > 0 && !isPerpetualSimUser(trade.BuyerID) {
 		_, _ = s.notificationSvc.Create(notificationService.CreateNotificationRequest{
 			UserID:  trade.BuyerID,
 			Type:    notificationModel.NotificationTypeTrade,
@@ -1237,7 +1341,7 @@ func (s *PerpetualOrderService) createPerpetualTradeNotifications(trade *model.P
 			Symbol:  trade.Symbol,
 		})
 	}
-	if trade.SellerID > 0 && trade.SellerID != trade.BuyerID {
+	if trade.SellerID > 0 && trade.SellerID != trade.BuyerID && !isPerpetualSimUser(trade.SellerID) {
 		_, _ = s.notificationSvc.Create(notificationService.CreateNotificationRequest{
 			UserID:  trade.SellerID,
 			Type:    notificationModel.NotificationTypeTrade,
@@ -1251,7 +1355,7 @@ func (s *PerpetualOrderService) createPerpetualTradeNotifications(trade *model.P
 	}
 }
 
-// perpetualOrderActionTitle 閺嶈宓佺拋銏犲礋閺傜懓鎮滈崪灞藉涧閸戝繋绮ㄩ弽鍥唶閻㈢喐鍨氶悽銊﹀煕閼崇晫婀呴幊鍌滄畱閹存劒姘﹂弽鍥暯閵?
+// perpetualOrderActionTitle 根据订单生成成交通知标题。
 func perpetualOrderActionTitle(order *model.PerpetualOrder, fallback string) string {
 	if order == nil {
 		return fallback
@@ -1268,7 +1372,7 @@ func perpetualOrderActionTitle(order *model.PerpetualOrder, fallback string) str
 	return "永续开多成交"
 }
 
-// pushPerpetualOrderUpdate 閹恒劑鈧礁宕熺粭鏃€妗堢紒顓烆潤閹垫ê褰夐崠鏍モ偓?
+// pushPerpetualOrderUpdate 向指定用户推送订单更新事件。
 func (s *PerpetualOrderService) pushPerpetualOrderUpdate(userID uint64, order *model.PerpetualOrder) {
 	if s.wsManager == nil || userID == 0 || order == nil {
 		return
@@ -1282,7 +1386,7 @@ func (s *PerpetualOrderService) pushPerpetualOrderUpdate(userID uint64, order *m
 	}
 }
 
-// pushPerpetualUserRefresh 闁氨鐓￠惄绋垮彠閻劍鍩涢崚閿嬫煀濮樺摜鐢荤拹锔藉煕閵嗕椒绮ㄦ担宥冣偓浣割潤閹垫ǜ鈧焦鍨氭禍銈呮嫲鐠у嫰鍣惧ù浣规寜閵?
+// pushPerpetualUserRefresh 向受影响用户推送数据刷新通知。
 func (s *PerpetualOrderService) pushPerpetualUserRefresh(users map[uint64]bool, symbol string, reason string) {
 	if s.wsManager == nil {
 		return
@@ -1304,7 +1408,7 @@ func (s *PerpetualOrderService) pushPerpetualUserRefresh(users map[uint64]bool, 
 	}
 }
 
-// validateOrderRequest 閺嶏繝鐛欏鍝ョ敾閸氬牏瀹抽崺铏诡攨娑撳宕熼崣鍌涙殶閵?// 鏉╂瑩鍣烽弽锟犵崣閸氬牏瀹抽悩鑸碘偓浣碘偓浣规殶闁插繈鈧焦娼弶鍡愨偓浣风箽鐠囦線鍣惧Ο鈥崇础閵嗕焦鏌熼崥鎴欌偓浣筋吂閸楁洜琚崹瀣嫲閺堚偓鐏忓繐鎮曟稊澶夌幆閸婄鈧?
+// validateOrderRequest 校验下单请求并返回对应合约配置。
 func (s *PerpetualOrderService) validateOrderRequest(req PerpetualCreateOrderRequest, markPrice float64) (*model.PerpetualContract, error) {
 	contract, err := s.contractRepo.GetBySymbol(req.Symbol)
 	if err != nil {
@@ -1344,7 +1448,7 @@ func (s *PerpetualOrderService) validateOrderRequest(req PerpetualCreateOrderReq
 	return contract, nil
 }
 
-// validatePositionIntent 閺嶏繝鐛欐禒鎾茬秴閹板繐娴橀崪宀冾吂閸楁洜缈辨稊鏉垮礌閺傜懓鎮滈弰顖氭儊閸栧綊鍘ら妴?// 瀵偓婢舵艾鎷伴獮宕団敄韫囧懘銆忔潻娑樺弳娑旀壆娲忛敍灞界磻缁屽搫鎷伴獮鍐差樋韫囧懘銆忔潻娑樺弳閸楁牜娲忛妴?
+// validatePositionIntent 校验下单的持仓意图，确保方向与开/平仓一致。
 func (s *PerpetualOrderService) validatePositionIntent(userID uint64, req PerpetualCreateOrderRequest) error {
 	expectedSide := model.PerpetualOrderSideBuy
 	if req.PositionSide == model.PerpetualPositionSideShort {
@@ -1368,7 +1472,7 @@ func (s *PerpetualOrderService) validatePositionIntent(userID uint64, req Perpet
 			availableAmount = 0
 		}
 		if availableAmount+1e-9 < req.Amount {
-			return fmt.Errorf("閸欘垰閽╅弫浼村櫤娑撳秷鍐婚敍灞界秼閸撳秳绮ㄦ担?%.8f閿涘苯鍑￠幐鍌氶挬娴?%.8f閿涘苯褰查獮?%.8f", position.Amount, reservedAmount, availableAmount)
+			return fmt.Errorf("平仓可用数量不足：当前持仓 %.8f，已挂平仓 %.8f，可用 %.8f", position.Amount, reservedAmount, availableAmount)
 		}
 	}
 	if req.Side != expectedSide {
@@ -1377,7 +1481,7 @@ func (s *PerpetualOrderService) validatePositionIntent(userID uint64, req Perpet
 	return nil
 }
 
-// openReduceOnlyAmount 缂佺喕顓歌ぐ鎾冲娴犲秴婀拋銏犲礋缁ㄥじ鑵戦惃鍕涧閸戝繋绮ㄦ慨鏃€澧崜鈺€缍戦弫浼村櫤閵?// 閸欘亜鍣烘禒鎾愁潤閹垫ü绱伴崡鐘垫暏閸欘垰閽╂禒鎾存殶闁插骏绱濋柆鍨帳閻劍鍩涙潻鐐电敾閹绘劒姘︽径姘辩應楠炲厖绮ㄩ崡鏇炴倵鐡掑懓绻冮惇鐔风杽娴犳挷缍呴妴?
+// openReduceOnlyAmount 统计指定持仓方向上已挂出的平仓（ReduceOnly）委托数量。
 func (s *PerpetualOrderService) openReduceOnlyAmount(userID uint64, symbol string, side model.PerpetualPositionSide) (float64, error) {
 	var orders []model.PerpetualOrder
 	err := s.orderRepo.DB().
@@ -1405,7 +1509,7 @@ func (s *PerpetualOrderService) openReduceOnlyAmount(userID uint64, symbol strin
 	return total, nil
 }
 
-// calcRemainingFrozenMargin 鐠侊紕鐣婚幘銈呭礋閺冨爼娓剁憰渚€鍣撮弨鍓ф畱閸撯晙缍戦崘鑽ょ波娣囨繆鐦夐柌鎴欌偓?// 闁劌鍨庨幋鎰唉鐠併垹宕熼崣顏堝櫞閺€鐐弓閹存劒姘﹂弫浼村櫤鐎电懓绨查惃鍕箽鐠囦線鍣鹃敍灞藉嚒缂佸繑鍨氭禍銈囨畱闁劌鍨庡鑼病鏉烆兛璐熼幐浣风波娣囨繆鐦夐柌鎴欌偓?
+// calcRemainingFrozenMargin 计算撤单后应保留的冻结保证金。
 func (s *PerpetualOrderService) calcRemainingFrozenMargin(order *model.PerpetualOrder) float64 {
 	if order == nil || order.Amount <= 0 || order.Margin <= 0 {
 		return 0
@@ -1413,7 +1517,7 @@ func (s *PerpetualOrderService) calcRemainingFrozenMargin(order *model.Perpetual
 	return order.Margin * order.RemainingAmount() / order.Amount
 }
 
-// toRiskEstimateRequest 閹跺﹥妫惔鏃傛暏閺堝秴濮熺拠閿嬬湴鏉烆剚宕叉稉娲棑闂勨晙鑵戣箛鍐嚞濮瑰倶鈧?
+// toRiskEstimateRequest 把下单请求转换为风控中心的预估请求。
 func toRiskEstimateRequest(req PerpetualCreateOrderRequest) perpetualRiskCenter.OrderEstimateRequest {
 	return perpetualRiskCenter.OrderEstimateRequest{
 		Type:         req.Type,
@@ -1425,7 +1529,7 @@ func toRiskEstimateRequest(req PerpetualCreateOrderRequest) perpetualRiskCenter.
 	}
 }
 
-// toOrderCenterCreateRequest 閹跺﹤绨查悽銊︽箛閸斅ゎ嚞濮瑰倽娴嗛幑顫礋鐠併垹宕熸稉顓炵妇鐠囬攱鐪伴妴?
+// toOrderCenterCreateRequest 把下单请求转换为订单中心的创建请求。
 func toOrderCenterCreateRequest(symbol string, req PerpetualCreateOrderRequest) perpetualOrderCenter.CreateRequest {
 	return perpetualOrderCenter.CreateRequest{
 		Symbol:          symbol,
@@ -1442,7 +1546,7 @@ func toOrderCenterCreateRequest(symbol string, req PerpetualCreateOrderRequest) 
 	}
 }
 
-// toLegacyRiskEstimate 閹跺﹪顥撻梽鈺€鑵戣箛鍐波閺嬫粏娴嗛幑顫礋瑜版挸澧犻幒銉ュ經鏉╂柨娲栫紒鎾寸€妴?
+// toLegacyRiskEstimate 把风控中心预估结果转换为旧版结构。
 func toLegacyRiskEstimate(estimate *perpetualRiskCenter.OrderEstimate) *PerpetualRiskEstimate {
 	if estimate == nil {
 		return nil

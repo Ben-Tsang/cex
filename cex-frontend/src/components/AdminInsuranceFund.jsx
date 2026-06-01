@@ -284,11 +284,11 @@ export default function AdminInsuranceFund() {
                   </div>
                   <div className="text-slate-300">{formatAmount(item.beforeBalance)}</div>
                   <div className="text-slate-300">{formatAmount(item.afterBalance)}</div>
-                  <div className="min-w-0 text-left">
-                    <div className="truncate text-slate-300">
+                  <div className="mx-auto flex min-w-0 max-w-[220px] flex-col items-center text-center">
+                    <div className="max-w-full truncate text-slate-300">
                       {item.refType || "--"} {item.refId ? `#${item.refId}` : ""}
                     </div>
-                    <div className="mt-1 truncate text-xs text-slate-500">
+                    <div className="mt-1 max-w-full truncate text-xs text-slate-500">
                       {item.remark || "--"}
                     </div>
                   </div>

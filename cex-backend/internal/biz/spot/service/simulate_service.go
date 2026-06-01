@@ -15,6 +15,17 @@ import (
 
 var testUserIDs = []uint64{1001, 1002, 1003, 1004, 1005}
 
+// isSpotSimUser 判断是否为现货模拟账户。
+// 模拟 bot 不需要站内通知：高频成交会把 notifications 表撑大、拖慢未读数查询。
+func isSpotSimUser(uid uint64) bool {
+	for _, id := range testUserIDs {
+		if id == uid {
+			return true
+		}
+	}
+	return false
+}
+
 const (
 	symbol    = "BTCUSDT"
 	baseCoin  = "BTC"

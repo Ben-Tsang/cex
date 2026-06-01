@@ -1,6 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+﻿import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { createChart, CandlestickSeries, HistogramSeries } from "lightweight-charts";
+import {
+  createChart,
+  CandlestickSeries,
+  HistogramSeries,
+} from "lightweight-charts";
 import spotApi from "@/js/api/spotApi";
 import orderApi from "@/js/api/orderApi";
 import { privateWS, publicWS } from "@/js/websocket/wsManager";
@@ -18,6 +22,15 @@ function formatPercent(value) {
   if (abs > 0 && abs < 0.01) return num.toFixed(4);
   if (abs > 0 && abs < 0.1) return num.toFixed(3);
   return num.toFixed(2);
+}
+
+function compactNum(value) {
+  const n = Number(value || 0);
+  if (!Number.isFinite(n)) return "0";
+  const abs = Math.abs(n);
+  if (abs >= 1000000) return `${(n / 1000000).toFixed(2)}M`;
+  if (abs >= 1000) return `${(n / 1000).toFixed(2)}K`;
+  return n.toFixed(abs > 0 && abs < 1 ? 4 : 2);
 }
 
 function normalizePair(item) {
@@ -71,7 +84,10 @@ function toLocalChartTime(value) {
 }
 
 function formatChartTime(time) {
-  const timestamp = typeof time === "number" ? time : Date.UTC(time.year, time.month - 1, time.day) / 1000;
+  const timestamp =
+    typeof time === "number"
+      ? time
+      : Date.UTC(time.year, time.month - 1, time.day) / 1000;
   const date = new Date(timestamp * 1000);
   const pad = (value) => String(value).padStart(2, "0");
 
@@ -79,7 +95,19 @@ function formatChartTime(time) {
 }
 
 const disabledInputClass =
-  "w-full cursor-not-allowed rounded-lg border border-[#475569] bg-slate-200/15 p-2.5 text-sm text-slate-300 opacity-90 shadow-inner";
+  "w-full cursor-not-allowed rounded-lg border border-[#243244] bg-[#111827] p-2.5 text-sm text-slate-400 shadow-inner shadow-black/10";
+
+const KLINE_PERIODS = [
+  { key: "1m", label: "1分" },
+  { key: "5m", label: "5分" },
+  { key: "15m", label: "15分" },
+  { key: "1h", label: "1时" },
+  { key: "1d", label: "1日" },
+];
+
+function getKlinePeriodLabel(period) {
+  return KLINE_PERIODS.find((item) => item.key === period)?.label || period;
+}
 
 function pickNumber(source, keys, fallback = 0) {
   for (const key of keys) {
@@ -122,7 +150,13 @@ function normalizeKline(item) {
   const open = pickNumber(item, ["Open", "open", "o"], close);
   const high = pickNumber(item, ["High", "high", "h"], Math.max(open, close));
   const low = pickNumber(item, ["Low", "low", "l"], Math.min(open, close));
-  const volume = pickNumber(item, ["Volume", "volume", "v", "amount", "Amount"]);
+  const volume = pickNumber(item, [
+    "Volume",
+    "volume",
+    "v",
+    "amount",
+    "Amount",
+  ]);
 
   return {
     time,
@@ -166,7 +200,11 @@ function KlineHoverPanel({ item, symbol, pricePrecision, amountPrecision }) {
         {fields.map(([label, value]) => (
           <span key={label} className="whitespace-nowrap text-slate-500">
             {label}
-            <span className={`ml-1 ${label === "量" ? "text-slate-200" : valueClass}`}>{value}</span>
+            <span
+              className={`ml-1 ${label === "量" ? "text-slate-200" : valueClass}`}
+            >
+              {value}
+            </span>
           </span>
         ))}
       </div>
@@ -181,6 +219,12 @@ function isValidKline(item) {
     item.high > 0 &&
     item.low > 0 &&
     item.close > 0
+  );
+}
+
+function getKlinePeriod(item) {
+  return String(
+    item?.Period ?? item?.period ?? item?.interval ?? item?.Interval ?? "",
   );
 }
 
@@ -283,11 +327,15 @@ function normalizeTicker(data) {
 
 function normalizeTrade(item, index = 0) {
   const createdAt =
-    item?.createdAt ?? item?.CreatedAt ?? item?.time ?? item?.Time ?? Date.now();
+    item?.createdAt ??
+    item?.CreatedAt ??
+    item?.time ??
+    item?.Time ??
+    Date.now();
 
   return {
     id: item?.id ?? item?.ID ?? `${createdAt}-${index}-${Math.random()}`,
-    time: new Date(createdAt).toLocaleTimeString(),
+    time: formatTradeTime(createdAt),
     price: pickNumber(item, ["price", "Price"]),
     amount: pickNumber(item, ["amount", "Amount"]),
     side: String(item?.side ?? item?.Side ?? (item?.isBuyer ? "BUY" : "SELL"))
@@ -296,6 +344,13 @@ function normalizeTrade(item, index = 0) {
       ? "BUY"
       : "SELL",
   };
+}
+
+function formatTradeTime(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "--:--:--";
+  const pad = (num) => String(num).padStart(2, "0");
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 function getOrderStatusText(status) {
@@ -321,11 +376,26 @@ function formatOrderTime(value) {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+function formatRelativeTime(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  const timestamp = date.getTime();
+  const diff = Date.now() - timestamp;
+  if (!Number.isFinite(timestamp) || diff < 0) return "";
+  const minute = 60 * 1000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  if (diff < minute) return "刚刚";
+  if (diff < hour) return `${Math.floor(diff / minute)}分钟前`;
+  if (diff < day) return `${Math.floor(diff / hour)}小时前`;
+  return `${Math.floor(diff / day)}天前`;
+}
+
 function isOpenOrderStatus(status) {
   return status === 0 || status === 1;
 }
 
-function HintIcon({ text }) {
+function HintIcon({ text, formula }) {
   const buttonRef = useRef(null);
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState({ left: 0, top: 0 });
@@ -335,9 +405,13 @@ function HintIcon({ text }) {
     event.stopPropagation();
     const rect = buttonRef.current?.getBoundingClientRect();
     if (rect) {
-      const viewportWidth = window.innerWidth || document.documentElement.clientWidth;
+      const viewportWidth =
+        window.innerWidth || document.documentElement.clientWidth;
       setPosition({
-        left: Math.min(Math.max(rect.left + rect.width / 2, 140), viewportWidth - 140),
+        left: Math.min(
+          Math.max(rect.left + rect.width / 2, 140),
+          viewportWidth - 140,
+        ),
         top: rect.bottom + 8,
       });
     }
@@ -345,13 +419,13 @@ function HintIcon({ text }) {
   };
 
   return (
-    <span className="inline-flex shrink-0">
+    <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center pointer-events-none">
       <button
         ref={buttonRef}
         type="button"
         onClick={toggleOpen}
         onBlur={() => setOpen(false)}
-        className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border text-[10px] leading-none transition ${
+        className={`pointer-events-auto inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border p-0 text-[10px] leading-none transition ${
           open
             ? "border-green-400/60 bg-green-500/10 text-green-300"
             : "border-[#334155] bg-[#0d1422] text-slate-400 hover:border-green-400/50 hover:text-green-300"
@@ -360,24 +434,94 @@ function HintIcon({ text }) {
       >
         ?
       </button>
-      {open && typeof document !== "undefined" ? createPortal(
-        <span
-          className="fixed z-[9999] w-64 -translate-x-1/2 rounded-md border border-[#2f3b52] bg-[#101827] p-3 text-left text-xs leading-5 text-slate-300 shadow-2xl"
-          style={{ left: position.left, top: position.top }}
-        >
-          {text}
-        </span>,
-        document.body,
-      ) : null}
+      {open && typeof document !== "undefined"
+        ? createPortal(
+            <span
+              className="pointer-events-auto fixed z-[9999] w-max min-w-[120px] max-w-[260px] -translate-x-1/2 rounded-md border border-[#2f3b52] bg-[#101827] p-3 text-left text-xs leading-5 text-slate-300 shadow-2xl"
+              style={{ left: position.left, top: position.top }}
+            >
+              {text}
+              {formula && (
+                <span className="mt-2 block rounded-md border border-sky-400/20 bg-sky-400/10 px-2 py-1.5 font-mono text-[11px] leading-5 text-sky-100">
+                  {formula}
+                </span>
+              )}
+            </span>,
+            document.body,
+          )
+        : null}
     </span>
   );
 }
 
-function MetricLabel({ children, hint }) {
+function MetricLabel({ children, hint, formula }) {
   return (
     <div className="flex min-w-0 items-center gap-1 text-slate-500">
       <span className="truncate">{children}</span>
-      <HintIcon text={hint} />
+      <HintIcon text={hint} formula={formula} />
+    </div>
+  );
+}
+
+function SectionTitle({ children, right }) {
+  return (
+    <div className="mb-2 flex items-center gap-2 text-[11px] font-medium text-slate-400">
+      <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,.65)]" />
+      <span className="whitespace-nowrap">{children}</span>
+      <span className="h-px flex-1 bg-[#243244]" />
+      {right}
+    </div>
+  );
+}
+
+function RequiredMark() {
+  return <span className="text-red-300">*</span>;
+}
+
+function CalculatedValue({ value, unit, placeholder = "自动计算" }) {
+  const hasValue = value !== "" && value !== null && value !== undefined;
+  return (
+    <div className="rounded-lg border border-sky-400/15 bg-sky-400/[0.06] px-3 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] text-slate-500">系统估算</span>
+        <span className="rounded border border-sky-400/20 bg-sky-400/10 px-1.5 py-0.5 text-[10px] text-sky-200">
+          自动计算
+        </span>
+      </div>
+      <div
+        className={`mt-1 truncate text-base font-semibold tabular-nums ${hasValue ? "text-slate-100" : "text-slate-500"}`}
+      >
+        {hasValue ? value : placeholder}
+        {hasValue && unit ? (
+          <span className="ml-1 text-xs font-normal text-slate-500">
+            {unit}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function UnitInput({
+  value,
+  onChange,
+  className,
+  placeholder,
+  unit,
+  disabled = false,
+}) {
+  return (
+    <div
+      className={`flex h-10 items-center rounded-lg border bg-[#0d1422] px-3 text-sm text-white ${disabled ? "cursor-not-allowed border-[#243244] bg-[#111827] text-slate-400" : "border-[#243244]"} ${className || ""}`}
+    >
+      <input
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange?.(e.target.value)}
+        placeholder={placeholder}
+        className="min-w-0 flex-1 bg-transparent outline-none disabled:cursor-not-allowed"
+      />
+      {unit && <span className="ml-2 shrink-0 text-xs text-slate-500">{unit}</span>}
     </div>
   );
 }
@@ -413,7 +557,7 @@ function InfoTooltip({ currentSymbol }) {
             买 1 个 {currentSymbol.baseCoin}。
           </div>
           <div className="mt-2 text-slate-400">
-            当前页面已接入交易对、资产、当前委托、历史委托、下单与撤单。订单簿和最新成交、K线实时推送已全部接入WebSocket。
+            当前页面已接入交易对、资产、当前委托、历史委托、下单与撤单。订单簿、最新成交、K线实时推送已接入 WebSocket。
           </div>
         </div>
       )}
@@ -427,6 +571,7 @@ export default function SpotTradePage() {
   const seriesRef = useRef(null);
   const volumeSeriesRef = useRef(null);
   const pendingKlineRef = useRef([]);
+  const klineRequestSeqRef = useRef(0);
   const marketInitRef = useRef({
     klineLoading: false,
     tradeLoading: false,
@@ -438,6 +583,9 @@ export default function SpotTradePage() {
   const lastKlineTimeRef = useRef(0);
   const dayOpenRef = useRef(0);
   const lastMarketMessageAtRef = useRef(0);
+  // 订单簿深度推送序列号：检测 delta 丢包/乱序，缺口时回退 REST 快照补偿。
+  const depthSeqRef = useRef(null);
+  const depthResyncingRef = useRef(false);
 
   const [symbolList, setSymbolList] = useState([]);
   const [currentSymbol, setCurrentSymbol] = useState(null);
@@ -467,6 +615,8 @@ export default function SpotTradePage() {
   const [tradeList, setTradeList] = useState([]);
   const [klineEmpty, setKlineEmpty] = useState(true);
   const [chartKlineInfo, setChartKlineInfo] = useState(null);
+  const [klineSwitching, setKlineSwitching] = useState(false);
+  const [switchingPeriod, setSwitchingPeriod] = useState("");
 
   const [loadingSymbols, setLoadingSymbols] = useState(false);
   const [loadingOrders, setLoadingOrders] = useState(false);
@@ -476,6 +626,7 @@ export default function SpotTradePage() {
   const [cancelingId, setCancelingId] = useState("");
   const [toast, setToast] = useState(null);
   const [formErrors, setFormErrors] = useState({});
+  const [confirmOrder, setConfirmOrder] = useState(null);
   const [detailOrder, setDetailOrder] = useState(null);
   const [detailTrades, setDetailTrades] = useState([]);
   const [loadingDetailTrades, setLoadingDetailTrades] = useState(false);
@@ -509,6 +660,21 @@ export default function SpotTradePage() {
     if (!Number.isFinite(value) || value <= 0) return;
 
     setCurrentPrice(value);
+    window.dispatchEvent(
+      new CustomEvent("cex:spot-market-ticker", {
+        detail: {
+          symbol: currentSymbol?.symbol,
+          name: currentSymbol?.name,
+          pricePrecision: currentSymbol?.pricePrecision,
+          lastPrice: value,
+          high24h: dayHigh,
+          low24h: dayLow,
+          volume24h: dayVolume,
+          amount24h: dayAmount,
+          changeRate: calcChangeRate(value) ?? priceChangeRate,
+        },
+      }),
+    );
     const nextChangeRate = calcChangeRate(value);
     if (nextChangeRate !== null) {
       setPriceChangeRate(nextChangeRate);
@@ -532,6 +698,22 @@ export default function SpotTradePage() {
     setDayLow(tick.low);
     setDayVolume(tick.volume);
     setDayAmount(tick.amount);
+    window.dispatchEvent(
+      new CustomEvent("cex:spot-market-ticker", {
+        detail: {
+          symbol: currentSymbol?.symbol,
+          name: currentSymbol?.name,
+          pricePrecision: currentSymbol?.pricePrecision,
+          lastPrice: tick.last,
+          open24h: tick.open,
+          high24h: tick.high,
+          low24h: tick.low,
+          volume24h: tick.volume,
+          amount24h: tick.amount,
+          changeRate: tick.changeRate,
+        },
+      }),
+    );
 
     return tick;
   };
@@ -553,6 +735,9 @@ export default function SpotTradePage() {
   };
 
   const updateChartKline = (rawData) => {
+    const pushedPeriod = getKlinePeriod(rawData);
+    if (pushedPeriod && pushedPeriod !== klinePeriod) return;
+
     const kline = normalizeKline(rawData);
     if (!isValidKline(kline)) return;
 
@@ -580,7 +765,7 @@ export default function SpotTradePage() {
     applyCurrentPrice(kline.close);
   };
 
-  // --- 盘口深度自动计算（卖盘 / 买盘 独立最大值 + 进度条宽度）---
+  // --- 盘口深度自动计算（卖盘 / 买盘独立最大值 + 进度条宽度）---
   const processedOrderBook = useMemo(() => {
     const asks = [...orderBook.asks]
       .sort((a, b) => b.price - a.price)
@@ -619,7 +804,7 @@ export default function SpotTradePage() {
   const spread = bestAsk > 0 && bestBid > 0 ? bestAsk - bestBid : 0;
 
   // ================================================================================
-  // ✅ 完整版 WebSocket 实时推送（100% 适配你的 WSManager + 最新价自动同步）
+  // 完整版 WebSocket 实时推送（适配 WSManager + 最新价自动同步）
   // ================================================================================
   useEffect(() => {
     if (!currentSymbol) return;
@@ -628,6 +813,26 @@ export default function SpotTradePage() {
     const symbol = currentSymbol.symbol;
     const period = klinePeriod;
     lastMarketMessageAtRef.current = Date.now();
+    // 切换交易对：重置深度序列号基线，避免沿用上一交易对的序号误判缺口。
+    depthSeqRef.current = null;
+
+    // 检测到 delta 缺口时拉取 REST 全量快照，重建订单簿基线。
+    const resyncDepth = () => {
+      if (depthResyncingRef.current) return;
+      depthResyncingRef.current = true;
+      spotApi
+        .getDepth({ symbol, limit: 10 })
+        .then((res) => {
+          setOrderBook(
+            applyDepthPayload({ asks: [], bids: [] }, res?.data || {}),
+          );
+          depthSeqRef.current = null;
+        })
+        .catch(() => {})
+        .finally(() => {
+          depthResyncingRef.current = false;
+        });
+    };
 
     const topicList = [
       `kline:${symbol}:${period}`,
@@ -656,6 +861,19 @@ export default function SpotTradePage() {
         marketInitRef.current.depthBuffer.push(data);
         return;
       }
+      const payload = data?.data ?? data;
+      const seq = Number(payload?.sequence ?? payload?.Sequence ?? 0);
+      const isDelta = payload?.type === "delta";
+      if (isDelta && seq > 0 && depthSeqRef.current != null) {
+        if (seq <= depthSeqRef.current) return; // 过期/重复帧，丢弃
+        if (seq > depthSeqRef.current + 1) {
+          // 序列号跳号 = 丢包/乱序，拉 REST 快照补偿后再以新帧重建基线。
+          depthSeqRef.current = null;
+          resyncDepth();
+          return;
+        }
+      }
+      if (seq > 0) depthSeqRef.current = seq;
       setOrderBook((prev) => applyDepthPayload(prev, data));
     };
 
@@ -745,21 +963,37 @@ export default function SpotTradePage() {
 
   const loadKline = async () => {
     if (!currentSymbol) return;
+    const requestSeq = ++klineRequestSeqRef.current;
 
     try {
+      setKlineSwitching(true);
+      setSwitchingPeriod(klinePeriod);
       marketInitRef.current.klineLoading = true;
       marketInitRef.current.klineBuffer = [];
+      pendingKlineRef.current = [];
+      lastKlineTimeRef.current = 0;
+      setChartKlineInfo(null);
+      setKlineEmpty(false);
+      if (seriesRef.current) seriesRef.current.setData([]);
+      if (volumeSeriesRef.current) volumeSeriesRef.current.setData([]);
+
       const res = await spotApi.getKline({
         symbol: currentSymbol.symbol,
         interval: klinePeriod,
         limit: 200,
       });
 
+      if (requestSeq !== klineRequestSeqRef.current) return;
       setChartKlineData(Array.isArray(res?.data) ? res.data : []);
       marketInitRef.current.klineBuffer
+        .filter((item) => {
+          const pushedPeriod = getKlinePeriod(item);
+          return !pushedPeriod || pushedPeriod === klinePeriod;
+        })
         .sort((a, b) => normalizeKline(a).time - normalizeKline(b).time)
         .forEach(updateChartKline);
     } catch (err) {
+      if (requestSeq !== klineRequestSeqRef.current) return;
       console.error("加载K线失败", err);
       setKlineEmpty(true);
       setChartKlineInfo(null);
@@ -768,8 +1002,12 @@ export default function SpotTradePage() {
       if (seriesRef.current) seriesRef.current.setData([]);
       if (volumeSeriesRef.current) volumeSeriesRef.current.setData([]);
     } finally {
-      marketInitRef.current.klineLoading = false;
-      marketInitRef.current.klineBuffer = [];
+      if (requestSeq === klineRequestSeqRef.current) {
+        marketInitRef.current.klineLoading = false;
+        marketInitRef.current.klineBuffer = [];
+        setKlineSwitching(false);
+        setSwitchingPeriod("");
+      }
     }
   };
 
@@ -779,6 +1017,7 @@ export default function SpotTradePage() {
       setLoadingDepth(true);
       marketInitRef.current.depthLoading = true;
       marketInitRef.current.depthBuffer = [];
+      depthSeqRef.current = null;
       const res = await spotApi.getDepth({
         symbol: currentSymbol.symbol,
         limit: 10,
@@ -787,6 +1026,9 @@ export default function SpotTradePage() {
       let nextBook = applyDepthPayload({ asks: [], bids: [] }, data);
       marketInitRef.current.depthBuffer.forEach((item) => {
         nextBook = applyDepthPayload(nextBook, item);
+        const p = item?.data ?? item;
+        const s = Number(p?.sequence ?? p?.Sequence ?? 0);
+        if (s > 0) depthSeqRef.current = s;
       });
       setOrderBook(nextBook);
     } catch (err) {
@@ -880,7 +1122,11 @@ export default function SpotTradePage() {
     if (!payload) return;
 
     const order = normalizeOrder(payload);
-    if (currentSymbol?.symbol && order.symbol && order.symbol !== currentSymbol.symbol) {
+    if (
+      currentSymbol?.symbol &&
+      order.symbol &&
+      order.symbol !== currentSymbol.symbol
+    ) {
       return;
     }
 
@@ -905,7 +1151,11 @@ export default function SpotTradePage() {
 
   const refreshUserTradeState = async () => {
     if (!currentSymbol) return;
-    await Promise.all([loadUserBalance(), loadOpenOrders(), loadHistoryOrders()]);
+    await Promise.all([
+      loadUserBalance(),
+      loadOpenOrders(),
+      loadHistoryOrders(),
+    ]);
   };
 
   const refreshAll = async () => {
@@ -934,11 +1184,11 @@ export default function SpotTradePage() {
     return () => window.clearTimeout(timer);
   }, [formErrors]);
 
-  const handleOrder = async () => {
+  const validateSpotOrder = () => {
     const errors = {};
     if (!currentSymbol) {
       showToast("请选择交易对", "warning");
-      return;
+      return false;
     }
     if (orderType === "limit" && (!price || Number(price) <= 0)) {
       errors.price = "请输入有效价格";
@@ -951,49 +1201,70 @@ export default function SpotTradePage() {
     }
     if (Object.keys(errors).length > 0) {
       setFormErrors(errors);
-      return;
+      return false;
     }
     if (Number(amount) < Number(currentSymbol.minAmount || 0)) {
       setFormErrors({ amount: `下单数量不能小于 ${currentSymbol.minAmount}` });
-      return;
+      return false;
     }
     const calcTotal = Number(total || 0);
     if (calcTotal < Number(currentSymbol.minTotal || 0)) {
       setFormErrors({ total: `交易额不能小于 ${currentSymbol.minTotal}` });
-      return;
+      return false;
     }
     if (
       tradeSide === "BUY" &&
       calcTotal > Number(quoteBalance.available || 0)
     ) {
       setFormErrors({ total: `可用 ${currentSymbol.quoteCoin} 余额不足` });
-      return;
+      return false;
     }
     if (
       tradeSide === "SELL" &&
       Number(amount) > Number(baseBalance.available || 0)
     ) {
       setFormErrors({ amount: `可用 ${currentSymbol.baseCoin} 余额不足` });
-      return;
+      return false;
     }
+    return true;
+  };
+
+  const handleOrder = () => {
+    if (!validateSpotOrder()) return;
+    setConfirmOrder({
+      symbol: currentSymbol.symbol,
+      side: tradeSide,
+      type: orderType,
+      price: orderType === "market" ? currentPrice : Number(price),
+      amount: Number(amount),
+      total: Number(total || 0),
+    });
+  };
+
+  const submitConfirmedOrder = async () => {
+    if (!confirmOrder) return;
     try {
       setSubmitting(true);
       setFormErrors({});
       await orderApi.create({
-        symbol: currentSymbol.symbol,
-        side: tradeSide.toLowerCase(),
-        type: orderType.toLowerCase(),
-        price: orderType === "market" ? currentPrice : Number(price),
-        amount: Number(amount),
+        symbol: confirmOrder.symbol,
+        side: confirmOrder.side.toLowerCase(),
+        type: confirmOrder.type.toLowerCase(),
+        price: confirmOrder.price,
+        amount: confirmOrder.amount,
       });
       showToast("下单成功", "success");
+      setConfirmOrder(null);
       setAmount("");
       setTotal("");
       setPrice(orderType === "limit" ? price : "");
       await refreshAll();
     } catch (err) {
       console.error("下单失败", err);
-      showToast("下单失败：" + (err?.msg || err?.message || "未知错误"), "error");
+      showToast(
+        `下单失败：${err?.msg || err?.message || "未知错误"}`,
+        "error",
+      );
     } finally {
       setSubmitting(false);
     }
@@ -1007,7 +1278,10 @@ export default function SpotTradePage() {
       showToast("撤单成功", "success");
     } catch (err) {
       console.error("撤单失败", err);
-      showToast("撤单失败：" + (err?.msg || err?.message || "未知错误"), "error");
+      showToast(
+        `撤单失败：${err?.msg || err?.message || "未知错误"}`,
+        "error",
+      );
     } finally {
       setCancelingId("");
     }
@@ -1036,6 +1310,11 @@ export default function SpotTradePage() {
 
   useEffect(() => {
     if (currentSymbol) {
+      window.dispatchEvent(
+        new CustomEvent("cex:market-pair-change", {
+          detail: { ...currentSymbol, market: "spot" },
+        }),
+      );
       setAmount("");
       setTotal("");
       setPrice("");
@@ -1085,8 +1364,14 @@ export default function SpotTradePage() {
     const offOrderUpdate = privateWS.on("order_update", handleOrderUpdate);
     const offOrderUpdatedAlias = privateWS.on("orderUpdate", handleOrderUpdate);
     const offOrderCreated = privateWS.on("order_created", handleOrderCreated);
-    const offOrderCanceled = privateWS.on("order_canceled", handleOrderCanceled);
-    const offTradeExecution = privateWS.on("trade_execution", handleTradeExecution);
+    const offOrderCanceled = privateWS.on(
+      "order_canceled",
+      handleOrderCanceled,
+    );
+    const offTradeExecution = privateWS.on(
+      "trade_execution",
+      handleTradeExecution,
+    );
 
     return () => {
       offOrderUpdate();
@@ -1106,6 +1391,7 @@ export default function SpotTradePage() {
       layout: {
         background: { color: "#0b1220" },
         textColor: "#94a3b8",
+        attributionLogo: false,
       },
       localization: {
         timeFormatter: formatChartTime,
@@ -1185,7 +1471,9 @@ export default function SpotTradePage() {
       }
       const data = param.seriesData?.get(series);
       if (!data?.time) return;
-      const source = pendingKlineRef.current.find((item) => item.time === data.time);
+      const source = pendingKlineRef.current.find(
+        (item) => item.time === data.time,
+      );
       setChartKlineInfo({
         time: data.time,
         open: data.open,
@@ -1223,6 +1511,31 @@ export default function SpotTradePage() {
     return Number(price || 0) || currentPrice || 0;
   }, [orderType, currentPrice, price]);
 
+  const assetUsage = useMemo(() => {
+    const baseAvailable = Number(baseBalance.available || 0);
+    const baseFrozen = Number(baseBalance.frozen || 0);
+    const quoteAvailable = Number(quoteBalance.available || 0);
+    const quoteFrozen = Number(quoteBalance.frozen || 0);
+    const baseTotal = baseAvailable + baseFrozen;
+    const quoteTotal = quoteAvailable + quoteFrozen;
+
+    return {
+      baseFrozenRate:
+        baseTotal > 0
+          ? Math.min(100, Math.max(0, (baseFrozen / baseTotal) * 100))
+          : 0,
+      quoteFrozenRate:
+        quoteTotal > 0
+          ? Math.min(100, Math.max(0, (quoteFrozen / quoteTotal) * 100))
+          : 0,
+    };
+  }, [
+    baseBalance.available,
+    baseBalance.frozen,
+    quoteBalance.available,
+    quoteBalance.frozen,
+  ]);
+
   const handlePriceChange = (val) => {
     setFormErrors((prev) => ({ ...prev, price: "" }));
     setPrice(val);
@@ -1248,6 +1561,22 @@ export default function SpotTradePage() {
     setOrderType("limit");
     handlePriceChange(nextPrice);
     showToast(`已填入价格 ${nextPrice}`, "info");
+  };
+
+  const handleKlinePeriodChange = (nextPeriod) => {
+    if (nextPeriod === klinePeriod) return;
+    klineRequestSeqRef.current += 1;
+    showToast(`K线周期已切换为 ${getKlinePeriodLabel(nextPeriod)}`, "info");
+    setKlineSwitching(true);
+    setSwitchingPeriod(nextPeriod);
+    marketInitRef.current.klineBuffer = [];
+    pendingKlineRef.current = [];
+    lastKlineTimeRef.current = 0;
+    setChartKlineInfo(null);
+    setKlineEmpty(false);
+    if (seriesRef.current) seriesRef.current.setData([]);
+    if (volumeSeriesRef.current) volumeSeriesRef.current.setData([]);
+    setKlinePeriod(nextPeriod);
   };
 
   const handleAmountChange = (val) => {
@@ -1311,11 +1640,9 @@ export default function SpotTradePage() {
   }
 
   return (
-    <div className="h-full min-h-0 w-full bg-[#0F1118] text-white">
-      <div className="h-full min-h-0 flex flex-col p-2">
-        <div className="mb-2 h-[82px] flex-shrink-0 rounded-xl border border-[#243244] bg-[#151d2f] px-4 py-3">
-          <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-            <div className="flex flex-wrap items-center gap-3">
+    <div className="h-full min-h-0 w-full bg-[#0F1118] text-slate-100">
+      <div className="flex h-full min-h-0 flex-col p-2">
+        <section className="mb-2 flex h-[76px] flex-shrink-0 items-center gap-2 overflow-hidden rounded-xl border border-[#243244] bg-[#151d2f] px-3 py-2.5">
               <select
                 value={currentSymbol.symbol}
                 onChange={(e) => {
@@ -1324,7 +1651,7 @@ export default function SpotTradePage() {
                   );
                   if (sel) setCurrentSymbol(sel);
                 }}
-                className="w-[210px] rounded-lg border border-[#2d3548] bg-[#0d1422] px-4 py-2.5 text-lg font-semibold text-white outline-none transition-colors focus:border-green-400 focus:ring-1 focus:ring-green-400/35"
+                className="w-[184px] flex-shrink-0 rounded-lg border border-[#2d3548] bg-[#0d1422] px-3 py-2 text-base font-semibold text-white outline-none transition-colors focus:border-green-400 focus:ring-1 focus:ring-green-400/35"
               >
                 {symbolList.map((item) => (
                   <option key={item.symbol} value={item.symbol}>
@@ -1332,115 +1659,148 @@ export default function SpotTradePage() {
                   </option>
                 ))}
               </select>
-              <div>
+              <div className="flex h-full w-[132px] flex-shrink-0 flex-col justify-center">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-xl font-bold">
+                  <span className="whitespace-nowrap text-lg font-bold leading-6 text-white tabular-nums">
                     {formatNum(currentPrice, currentSymbol.pricePrecision)}
                   </span>
                   <HintIcon text="最新价：当前交易对最近一笔成交价格，会随实时成交推送变化。" />
                 </div>
                 <div
-                  className={`text-sm ${priceChangeRate >= 0 ? "text-green-400" : "text-red-400"}`}
+                  className={`text-sm leading-5 tabular-nums ${priceChangeRate >= 0 ? "text-green-400" : "text-red-400"}`}
                 >
                   {priceChangeRate >= 0 ? "+" : ""}
                   {formatPercent(priceChangeRate)}%
                 </div>
               </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 text-xs text-slate-300 md:grid-cols-3 xl:min-w-[760px] xl:grid-cols-6">
-              <div className="rounded-lg bg-[#0d1422] px-3 py-2">
-                <MetricLabel hint="24H最高：最近24小时内该交易对成交过的最高价格。">24H 最高</MetricLabel>
-                <div className="mt-1 text-white">
+            <div className="ml-auto grid min-w-0 flex-1 justify-end grid-cols-5 gap-1.5 text-xs text-slate-300 [grid-template-columns:repeat(5,168px)]">
+              <div className="flex h-full min-w-0 flex-col justify-center rounded-lg bg-[#0d1422] px-2.5 py-1.5">
+                <div className="flex h-4 items-center">
+                  <MetricLabel hint="24H最高：最近24小时内该交易对成交过的最高价格。">
+                    24H高
+                  </MetricLabel>
+                </div>
+                <div className="mt-1 flex h-5 items-center whitespace-nowrap text-[13px] font-semibold leading-5 text-white tabular-nums">
                   {formatNum(dayHigh, currentSymbol.pricePrecision)}
                 </div>
               </div>
-              <div className="rounded-lg bg-[#0d1422] px-3 py-2">
-                <MetricLabel hint="24H最低：最近24小时内该交易对成交过的最低价格。">24H 最低</MetricLabel>
-                <div className="mt-1 text-white">
+              <div className="flex h-full min-w-0 flex-col justify-center rounded-lg bg-[#0d1422] px-2.5 py-1.5">
+                <div className="flex h-4 items-center">
+                  <MetricLabel hint="24H最低：最近24小时内该交易对成交过的最低价格。">
+                    24H低
+                  </MetricLabel>
+                </div>
+                <div className="mt-1 flex h-5 items-center whitespace-nowrap text-[13px] font-semibold leading-5 text-white tabular-nums">
                   {formatNum(dayLow, currentSymbol.pricePrecision)}
                 </div>
               </div>
-              <div className="rounded-lg bg-[#0d1422] px-3 py-2">
-                <MetricLabel hint="24H成交量：最近24小时内成交的基础币数量。">24H 成交量</MetricLabel>
-                <div className="mt-1 text-white">
-                  {formatNum(dayVolume, 2)} {currentSymbol.baseCoin}
+              <div className="flex h-full min-w-0 flex-col justify-center rounded-lg bg-[#0d1422] px-2.5 py-1.5">
+                <div className="flex h-4 items-center">
+                  <MetricLabel hint="24H成交量：最近24小时内成交的基础币数量。">
+                    24H量
+                  </MetricLabel>
+                </div>
+                <div className="mt-1 flex h-5 items-center whitespace-nowrap text-[13px] font-semibold leading-5 text-white tabular-nums">
+                  {compactNum(dayVolume)} {currentSymbol.baseCoin}
                 </div>
               </div>
-              <div className="rounded-lg bg-[#0d1422] px-3 py-2">
-                <MetricLabel hint="24H成交额：最近24小时内成交金额，按计价币统计。">24H 成交额</MetricLabel>
-                <div className="mt-1 text-white">
-                  {formatNum(dayAmount, 2)} {currentSymbol.quoteCoin}
+              <div className="flex h-full min-w-0 flex-col justify-center rounded-lg bg-[#0d1422] px-2.5 py-1.5">
+                <div className="flex h-4 items-center">
+                  <MetricLabel hint="24H成交额：最近24小时内成交金额，按计价币统计。">
+                    24H额
+                  </MetricLabel>
+                </div>
+                <div className="mt-1 flex h-5 items-center whitespace-nowrap text-[13px] font-semibold leading-5 text-white tabular-nums">
+                  {compactNum(dayAmount)} {currentSymbol.quoteCoin}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => fillLimitPrice(bestBid)}
-                className="rounded-lg bg-[#0d1422] px-3 py-2 text-left transition hover:bg-[#142033]"
-              >
-                <MetricLabel hint="买一：当前订单簿里最高的买入挂单价，点击可填入限价价格。">买一</MetricLabel>
-                <div className="mt-1 text-green-400">
-                  {formatNum(bestBid, currentSymbol.pricePrecision)}
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => fillLimitPrice(bestAsk)}
-                className="rounded-lg bg-[#0d1422] px-3 py-2 text-left transition hover:bg-[#142033]"
-              >
-                <MetricLabel hint="卖一：当前订单簿里最低的卖出挂单价。价差是卖一减买一，反映买卖盘之间的距离。">卖一 / 价差</MetricLabel>
-                <div className="mt-1 text-red-400">
-                  {formatNum(bestAsk, currentSymbol.pricePrecision)}
-                  <span className="ml-1 text-slate-500">
-                    / {formatNum(spread, currentSymbol.pricePrecision)}
+              <div className="flex h-full min-w-0 flex-col justify-center rounded-lg bg-[#0d1422] px-2.5 py-1.5">
+                <div className="flex h-4 min-w-0 items-center gap-1.5">
+                  <MetricLabel
+                    hint="买一是订单簿里最高买入挂单价，卖一是最低卖出挂单价，点击价格可填入限价。"
+                    formula="价差 = 卖一 - 买一"
+                  >
+                    买一 / 卖一
+                  </MetricLabel>
+                  <span className="ml-auto whitespace-nowrap text-[10px] leading-4 text-slate-500 tabular-nums">
+                    价差 {formatNum(spread, currentSymbol.pricePrecision)}
                   </span>
                 </div>
-              </button>
+                <div
+                  className="mt-1 flex h-5 min-w-0 items-center gap-1 whitespace-nowrap text-[13px] font-semibold leading-5 tabular-nums"
+                  title={`买一 ${formatNum(bestBid, currentSymbol.pricePrecision)} / 卖一 ${formatNum(bestAsk, currentSymbol.pricePrecision)}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => fillLimitPrice(bestBid)}
+                    className="shrink-0 text-green-400 transition hover:text-green-300"
+                  >
+                    {formatNum(bestBid, currentSymbol.pricePrecision)}
+                  </button>
+                  <span className="shrink-0 text-slate-600">/</span>
+                  <button
+                    type="button"
+                    onClick={() => fillLimitPrice(bestAsk)}
+                    className="shrink-0 text-red-400 transition hover:text-red-300"
+                  >
+                    {formatNum(bestAsk, currentSymbol.pricePrecision)}
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
+        </section>
 
-        <div className="min-h-0 flex-1 overflow-hidden">
-          <div className="h-full min-h-0 grid min-w-0 grid-cols-1 gap-2 xl:grid-cols-12">
+        <main className="grid min-h-0 flex-1 grid-cols-1 gap-2 overflow-hidden xl:grid-cols-12">
             <div className="min-h-0 min-w-0 xl:col-span-7">
               <div className="h-full min-h-0 grid grid-rows-[minmax(0,1fr)_250px] gap-2">
                 <div className="min-h-0 min-w-0">
                   <div className="h-full min-h-0 flex flex-col overflow-hidden rounded-xl border border-[#243244] bg-[#151d2f]">
                     <div className="flex h-12 flex-shrink-0 items-center gap-3 border-b border-[#243244] px-4">
                       <div className="flex shrink-0 gap-2">
-                        {[
-                          { key: "1m", label: "1分" },
-                          { key: "5m", label: "5分" },
-                          { key: "15m", label: "15分" },
-                          { key: "1h", label: "1时" },
-                          { key: "1d", label: "1日" },
-                        ].map((item) => (
+                        {KLINE_PERIODS.map((item) => (
                           <button
                             key={item.key}
-                            onClick={() => setKlinePeriod(item.key)}
-                            className={`rounded-lg px-3 py-1.5 text-xs ${
+                            type="button"
+                            onClick={() => handleKlinePeriodChange(item.key)}
+                            className={`rounded-lg px-3 py-1.5 text-xs transition duration-200 active:scale-95 ${
                               klinePeriod === item.key
-                                ? "bg-green-500/10 text-green-400"
-                                : "text-slate-400 hover:bg-[#0d1422]"
+                                ? "bg-green-500/15 text-green-300 shadow-[0_0_16px_rgba(34,197,94,.12)]"
+                                : "text-slate-400 hover:bg-[#0d1422] hover:text-slate-200"
                             }`}
                           >
                             {item.label}
                           </button>
                         ))}
                       </div>
-                      <KlineHoverPanel
-                        item={chartKlineInfo}
-                        symbol={currentSymbol}
-                        pricePrecision={currentSymbol.pricePrecision}
-                        amountPrecision={currentSymbol.amountPrecision}
-                      />
+                      {klineSwitching ? (
+                        <div className="ml-auto flex min-w-0 items-center justify-end overflow-hidden border-l border-[#243244] pl-3 text-xs text-slate-400">
+                          <span className="inline-flex items-center gap-2 rounded-md bg-[#0d1422] px-2.5 py-1 text-slate-300">
+                            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-green-400" />
+                            正在切换 {getKlinePeriodLabel(switchingPeriod || klinePeriod)}
+                          </span>
+                        </div>
+                      ) : (
+                        <KlineHoverPanel
+                          item={chartKlineInfo}
+                          symbol={currentSymbol}
+                          pricePrecision={currentSymbol.pricePrecision}
+                          amountPrecision={currentSymbol.amountPrecision}
+                        />
+                      )}
                     </div>
 
                     <div className="relative min-h-0 min-w-0 flex-1">
                       <div
                         ref={containerRef}
-                        className="h-full w-full min-h-0"
+                        className={`h-full min-h-0 w-full transition-opacity duration-200 ${klineSwitching ? "opacity-45" : "opacity-100"}`}
                       />
+                      {klineSwitching && (
+                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                          <div className="rounded-lg border border-green-400/20 bg-[#0d1422]/90 px-4 py-2 text-xs text-green-200 shadow-2xl shadow-black/30">
+                            K线周期切换中 · {getKlinePeriodLabel(switchingPeriod || klinePeriod)}
+                          </div>
+                        </div>
+                      )}
                       {klineEmpty && (
                         <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-400">
                           暂无K线数据
@@ -1452,37 +1812,84 @@ export default function SpotTradePage() {
 
                 <div className="min-h-0 min-w-0">
                   <div className="h-full min-h-0 flex flex-col rounded-xl border border-[#243244] bg-[#151d2f]">
-                    <div className="flex h-12 flex-shrink-0 items-center gap-6 border-b border-[#243244] px-4">
-                      <button
-                        onClick={() => setActiveTab("open")}
-                        className={`text-sm ${activeTab === "open" ? "font-medium text-green-400" : "text-slate-400"}`}
-                      >
-                        当前委托
-                      </button>
-                      <button
-                        onClick={() => setActiveTab("history")}
-                        className={`text-sm ${activeTab === "history" ? "font-medium text-green-400" : "text-slate-400"}`}
-                      >
-                        历史委托
-                      </button>
-                      <button
-                        onClick={refreshAll}
-                        className="ml-auto rounded-lg border border-[#2f3b52] bg-[#101827] px-3 py-1.5 text-xs font-medium text-slate-200 shadow-sm transition hover:border-green-400/40 hover:bg-[#132033] hover:text-white active:scale-[0.98]"
-                      >
-                        刷新
-                      </button>
+                    <div className="flex h-12 flex-shrink-0 items-center justify-between border-b border-[#243244] px-4">
+                      <div className="flex h-full items-center gap-1">
+                        {[
+                          ["open", "当前委托", openOrders.length],
+                          ["history", "历史委托", historyOrders.length],
+                        ].map(([key, label, count]) => {
+                          const active = activeTab === key;
+                          const hasCount = Number(count) > 0;
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => setActiveTab(key)}
+                              className={`relative flex h-full items-center gap-2 px-3 text-sm transition ${active ? "font-semibold text-green-300" : "text-slate-400 hover:text-slate-200"}`}
+                            >
+                              <span>{label}</span>
+                              <span
+                                className={`rounded-md px-1.5 py-0.5 text-[11px] ${
+                                  active
+                                    ? "bg-green-500/15 text-green-200"
+                                    : hasCount
+                                      ? "bg-amber-500/15 text-amber-200"
+                                      : "bg-[#0d1422] text-slate-500"
+                                }`}
+                              >
+                                {count}
+                              </span>
+                              {active && (
+                                <span className="absolute bottom-0 left-2 right-2 h-0.5 rounded-full bg-green-400" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="hidden items-center gap-4 text-xs text-slate-500 2xl:flex">
+                        <span>
+                          可用 {currentSymbol.baseCoin}{" "}
+                          <b className="ml-1 font-semibold text-slate-300">
+                            {formatNum(
+                              baseBalance.available,
+                              currentSymbol.amountPrecision,
+                            )}
+                          </b>
+                        </span>
+                        <span>
+                          最新价{" "}
+                          <b className="ml-1 font-semibold text-slate-300">
+                            {formatNum(
+                              currentPrice,
+                              currentSymbol.pricePrecision,
+                            )}
+                          </b>
+                        </span>
+                      </div>
                     </div>
 
                     <div className="min-h-0 min-w-0 flex-1 overflow-auto">
                       <table className="w-full table-fixed text-sm">
-                        <thead className="sticky top-0 z-10 bg-[#151d2f] text-slate-400 shadow-[0_1px_0_0_#243244]">
+                        <thead className="sticky top-0 z-10 bg-[#151d2f] text-xs font-medium text-slate-400 shadow-[0_1px_0_0_#243244]">
                           <tr>
-                            <th className="w-[9%] px-2 py-2.5 text-center">方向</th>
-                            <th className="w-[13%] px-2 py-2.5 text-center">价格</th>
-                            <th className="w-[13%] px-2 py-2.5 text-center">数量</th>
-                            <th className="w-[17%] px-2 py-2.5 text-center">成交数量</th>
-                            <th className="w-[11%] px-2 py-2.5 text-center">状态</th>
-                            <th className="w-[18%] px-2 py-2.5 text-center">订单时间</th>
+                            <th className="w-[9%] px-2 py-2.5 text-center">
+                              方向
+                            </th>
+                            <th className="w-[13%] px-2 py-2.5 text-center">
+                              价格
+                            </th>
+                            <th className="w-[13%] px-2 py-2.5 text-center">
+                              数量
+                            </th>
+                            <th className="w-[17%] px-2 py-2.5 text-center">
+                              成交数量
+                            </th>
+                            <th className="w-[11%] px-2 py-2.5 text-center">
+                              状态
+                            </th>
+                            <th className="w-[18%] px-2 py-2.5 text-center">
+                              订单时间
+                            </th>
                             <th className="w-[19%] px-2 py-2.5 text-center">
                               {activeTab === "open" ? "操作" : "完成/撤单时间"}
                             </th>
@@ -1524,33 +1931,47 @@ export default function SpotTradePage() {
                                       currentSymbol.amountPrecision,
                                     )}
                                   </td>
-                                  <td className="w-[17%] px-2 py-2.5 text-slate-400">
-                                    <div className="flex items-center justify-center gap-2">
-                                      <span className="text-slate-300">
+                                  <td className="w-[17%] px-2 py-2.5 text-center">
+                                    <div
+                                      className="mx-auto flex h-5 max-w-[168px] items-center justify-center gap-2 overflow-hidden"
+                                      title={`${formatNum(o.dealAmount, currentSymbol.amountPrecision)} / ${formatNum(o.amount, currentSymbol.amountPrecision)} (${formatPercent(getOrderFillPercent(o))}%)`}
+                                    >
+                                      <span className="min-w-0 truncate font-mono text-[12px] leading-none text-slate-200">
                                         {formatNum(
                                           o.dealAmount,
                                           currentSymbol.amountPrecision,
                                         )}
+                                        <span className="mx-1 text-slate-600">
+                                          /
+                                        </span>
+                                        <span className="text-slate-500">
+                                          {formatNum(
+                                            o.amount,
+                                            currentSymbol.amountPrecision,
+                                          )}
+                                        </span>
                                       </span>
-                                      <span className="text-xs text-slate-500">
-                                        ({formatPercent(getOrderFillPercent(o))}
-                                        %)
+                                      <span
+                                        className={`shrink-0 font-mono text-[11px] leading-none ${
+                                          getOrderFillPercent(o) >= 100
+                                            ? "text-emerald-300/90"
+                                            : getOrderFillPercent(o) > 0
+                                              ? "text-amber-300/90"
+                                              : "text-slate-500"
+                                        }`}
+                                      >
+                                        {formatPercent(getOrderFillPercent(o))}%
                                       </span>
-                                    </div>
-                                    <div className="mx-auto mt-1 h-1 w-24 overflow-hidden rounded-full bg-[#243244]">
-                                      <div
-                                        className="h-full rounded-full bg-green-400/70"
-                                        style={{
-                                          width: `${getOrderFillPercent(o)}%`,
-                                        }}
-                                      />
                                     </div>
                                   </td>
                                   <td className="w-[11%] px-2 py-2.5 text-center text-slate-400">
                                     {getOrderStatusText(o.status)}
                                   </td>
                                   <td className="w-[18%] px-2 py-2.5 text-center text-xs text-slate-400">
-                                    {formatOrderTime(o.createTime)}
+                                    <div>{formatOrderTime(o.createTime)}</div>
+                                    <div className="mt-0.5 text-[11px] text-slate-500">
+                                      {formatRelativeTime(o.createTime)}
+                                    </div>
                                   </td>
                                   <td className="w-[19%] px-2 py-2.5 text-center">
                                     <button
@@ -1603,25 +2024,37 @@ export default function SpotTradePage() {
                                     currentSymbol.amountPrecision,
                                   )}
                                 </td>
-                                <td className="w-[17%] px-2 py-2.5 text-slate-400">
-                                  <div className="flex items-center justify-center gap-2">
-                                    <span className="text-slate-300">
+                                <td className="w-[17%] px-2 py-2.5 text-center">
+                                  <div
+                                    className="mx-auto flex h-5 max-w-[168px] items-center justify-center gap-2 overflow-hidden"
+                                    title={`${formatNum(o.dealAmount, currentSymbol.amountPrecision)} / ${formatNum(o.amount, currentSymbol.amountPrecision)} (${formatPercent(getOrderFillPercent(o))}%)`}
+                                  >
+                                    <span className="min-w-0 truncate font-mono text-[12px] leading-none text-slate-200">
                                       {formatNum(
                                         o.dealAmount,
                                         currentSymbol.amountPrecision,
                                       )}
+                                      <span className="mx-1 text-slate-600">
+                                        /
+                                      </span>
+                                      <span className="text-slate-500">
+                                        {formatNum(
+                                          o.amount,
+                                          currentSymbol.amountPrecision,
+                                        )}
+                                      </span>
                                     </span>
-                                    <span className="text-xs text-slate-500">
-                                      ({formatPercent(getOrderFillPercent(o))}%)
+                                    <span
+                                      className={`shrink-0 font-mono text-[11px] leading-none ${
+                                        getOrderFillPercent(o) >= 100
+                                          ? "text-emerald-300/90"
+                                          : getOrderFillPercent(o) > 0
+                                            ? "text-amber-300/90"
+                                            : "text-slate-500"
+                                      }`}
+                                    >
+                                      {formatPercent(getOrderFillPercent(o))}%
                                     </span>
-                                  </div>
-                                  <div className="mx-auto mt-1 h-1 w-24 overflow-hidden rounded-full bg-[#243244]">
-                                    <div
-                                      className="h-full rounded-full bg-green-400/70"
-                                      style={{
-                                        width: `${getOrderFillPercent(o)}%`,
-                                      }}
-                                    />
                                   </div>
                                 </td>
                                 <td className="w-[11%] px-2 py-2.5 text-center text-slate-400">
@@ -1655,39 +2088,45 @@ export default function SpotTradePage() {
 
             <div className="min-h-0 min-w-0 xl:col-span-2">
               <div className="h-full min-h-0 grid grid-rows-[minmax(0,1fr)_250px] gap-2">
-                <div className="min-h-0 overflow-hidden rounded-xl border border-[#243244] bg-[#151d2f]">
-                  <div className="flex h-12 items-center justify-between border-b border-[#243244] px-4">
-                    <h3 className="text-sm font-semibold">订单簿</h3>
+                <div className="min-h-0 flex flex-col overflow-hidden rounded-xl border border-[#243244] bg-[#151d2f]">
+                  <div className="flex h-12 flex-shrink-0 items-center justify-between border-b border-[#243244] px-4">
+                    <h3 className="inline-flex items-center gap-1 text-sm font-semibold">
+                      订单簿
+                      <HintIcon text="订单簿展示当前交易对买卖双方正在等待成交的限价委托，卖单在上、买单在下，中间显示最新成交价。" />
+                    </h3>
                     <span className="text-xs text-slate-500">16档</span>
                   </div>
-                  <div className="flex items-center justify-between px-4 py-1.5 text-xs text-slate-500">
-                    <div className="flex w-[86px] items-center gap-1 text-left">
+                  <div className="grid flex-shrink-0 grid-cols-3 px-2 py-1.5 text-xs text-slate-500">
+                    <div className="flex items-center justify-center gap-1 whitespace-nowrap">
                       价格({currentSymbol.quoteCoin})
                       <HintIcon text="盘口价格：当前买卖双方挂出的限价价格，点击某一档可带入下单价格。" />
                     </div>
-                    <div className="flex w-[82px] items-center justify-center gap-1 whitespace-nowrap text-center">
+                    <div className="flex items-center justify-center gap-1 whitespace-nowrap">
                       数量({currentSymbol.baseCoin})
                       <HintIcon text="数量：该价格档位上等待成交的基础币数量。" />
                     </div>
-                    <div className="flex w-[70px] items-center justify-end gap-1 text-right">
+                    <div className="flex items-center justify-center gap-1 whitespace-nowrap">
                       累计
-                      <HintIcon text="累计：从当前展示方向向下累加挂单数量；深度条百分比 = 当前行累计 / 本侧最大累计 × 100%。因此卖盘越靠近卖一越长，买盘越往下越长。" />
+                      <HintIcon
+                        text="累计：从当前展示方向向下累加挂单数量。"
+                        formula="深度条百分比 = 当前行累计 / 本侧最大累计 × 100%"
+                      />
                     </div>
                   </div>
-                  <div className="grid h-[calc(100%-78px)] grid-rows-[minmax(0,1fr)_34px_minmax(0,1fr)] gap-y-1 overflow-hidden px-2 text-xs">
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2 text-xs">
                     {loadingDepth ? (
-                      <div className="py-4 text-center text-slate-400">
+                      <div className="flex h-full items-center justify-center text-slate-400">
                         加载盘口...
                       </div>
                     ) : (
                       <>
-                        <div className="flex min-h-0 flex-col overflow-hidden">
+                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                           {processedOrderBook.asks.map((item, idx) => (
                             <button
                               key={`ask-${idx}`}
                               type="button"
                               onClick={() => fillLimitPrice(item.price)}
-                              className="relative flex min-h-[19px] w-full flex-1 items-center justify-between overflow-hidden rounded-sm px-3 text-left transition hover:bg-red-500/10"
+                              className="relative grid h-full w-full flex-1 grid-cols-3 items-center overflow-hidden rounded-sm px-2 text-left transition hover:bg-red-500/10"
                               title="点击填入限价价格"
                             >
                               <span
@@ -1697,21 +2136,30 @@ export default function SpotTradePage() {
                                   minWidth: item.amount > 0 ? "3px" : 0,
                                 }}
                               />
-                              <span className="relative z-10 w-[86px] text-left tabular-nums text-red-400">
-                                {formatNum(item.price, currentSymbol.pricePrecision)}
+                              <span className="relative z-10 text-left tabular-nums text-red-400">
+                                {formatNum(
+                                  item.price,
+                                  currentSymbol.pricePrecision,
+                                )}
                               </span>
-                              <span className="relative z-10 w-[82px] text-center tabular-nums text-slate-300">
-                                {formatNum(item.amount, currentSymbol.amountPrecision)}
+                              <span className="relative z-10 text-center tabular-nums text-slate-300">
+                                {formatNum(
+                                  item.amount,
+                                  currentSymbol.amountPrecision,
+                                )}
                               </span>
-                              <span className="relative z-10 w-[70px] text-right tabular-nums text-slate-500">
-                                {formatNum(item.total, currentSymbol.amountPrecision)}
+                              <span className="relative z-10 text-right tabular-nums text-slate-500">
+                                {formatNum(
+                                  item.total,
+                                  currentSymbol.amountPrecision,
+                                )}
                               </span>
                             </button>
                           ))}
                         </div>
 
-                        {/* ✅ 订单簿中间最新价（实时跟随推送更新） */}
-                        <div className="flex items-center justify-center rounded-md border border-[#243244] bg-[#0d1422] px-2 text-center">
+                        {/* 订单簿中间最新价（实时跟随推送更新） */}
+                        <div className="my-0.5 flex flex-shrink-0 items-center justify-center rounded-md border border-[#243244] bg-[#0d1422] px-2 py-1 text-center">
                           <div className="flex items-center justify-center">
                             <span
                               className={`text-base font-semibold ${priceChangeRate >= 0 ? "text-green-400" : "text-red-400"}`}
@@ -1728,13 +2176,13 @@ export default function SpotTradePage() {
                           </div>
                         </div>
 
-                        <div className="flex min-h-0 flex-col overflow-hidden">
+                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                           {processedOrderBook.bids.map((item, idx) => (
                             <button
                               key={`bid-${idx}`}
                               type="button"
                               onClick={() => fillLimitPrice(item.price)}
-                              className="relative flex min-h-[19px] w-full flex-1 items-center justify-between overflow-hidden rounded-sm px-3 text-left transition hover:bg-green-500/10"
+                              className="relative grid h-full w-full flex-1 grid-cols-3 items-center overflow-hidden rounded-sm px-2 text-left transition hover:bg-green-500/10"
                               title="点击填入限价价格"
                             >
                               <span
@@ -1744,14 +2192,23 @@ export default function SpotTradePage() {
                                   minWidth: item.amount > 0 ? "3px" : 0,
                                 }}
                               />
-                              <span className="relative z-10 w-[86px] text-left tabular-nums text-green-400">
-                                {formatNum(item.price, currentSymbol.pricePrecision)}
+                              <span className="relative z-10 text-left tabular-nums text-green-400">
+                                {formatNum(
+                                  item.price,
+                                  currentSymbol.pricePrecision,
+                                )}
                               </span>
-                              <span className="relative z-10 w-[82px] text-center tabular-nums text-slate-300">
-                                {formatNum(item.amount, currentSymbol.amountPrecision)}
+                              <span className="relative z-10 text-center tabular-nums text-slate-300">
+                                {formatNum(
+                                  item.amount,
+                                  currentSymbol.amountPrecision,
+                                )}
                               </span>
-                              <span className="relative z-10 w-[70px] text-right tabular-nums text-slate-500">
-                                {formatNum(item.total, currentSymbol.amountPrecision)}
+                              <span className="relative z-10 text-right tabular-nums text-slate-500">
+                                {formatNum(
+                                  item.total,
+                                  currentSymbol.amountPrecision,
+                                )}
                               </span>
                             </button>
                           ))}
@@ -1763,46 +2220,43 @@ export default function SpotTradePage() {
 
                 <div className="min-h-0 overflow-hidden rounded-xl border border-[#243244] bg-[#151d2f]">
                   <div className="flex h-12 items-center border-b border-[#243244] px-4">
-                    <h3 className="text-sm font-semibold">最新成交（实时）</h3>
+                    <h3 className="inline-flex items-center gap-1 text-sm font-semibold">
+                      最新成交
+                      <HintIcon text="最新成交展示当前交易对已经撮合成功的最近成交记录，会随实时成交推送更新。" />
+                    </h3>
                   </div>
-                  <div className="grid grid-cols-3 px-4 py-1.5 text-xs text-slate-500">
-                    <div className="relative flex items-center justify-center text-center">
-                      <span>时间</span>
-                      <span className="absolute left-1/2 ml-5">
-                        <HintIcon text="成交时间：该笔成交发生的本地时间。" />
-                      </span>
+                  <div className="grid grid-cols-3 px-2 py-1.5 text-xs text-slate-500">
+                    <div className="flex items-center justify-center gap-1">
+                      时间
+                      <HintIcon text="成交时间：该笔成交发生的本地时间。" />
                     </div>
-                    <div className="relative flex items-center justify-center text-center">
-                      <span>价格</span>
-                      <span className="absolute left-1/2 ml-5">
-                        <HintIcon text="成交价格：买卖双方实际撮合成交的价格。" />
-                      </span>
+                    <div className="flex items-center justify-center gap-1">
+                      价格
+                      <HintIcon text="成交价格：买卖双方实际撮合成交的价格。" />
                     </div>
-                    <div className="relative flex items-center justify-center text-center">
-                      <span>数量</span>
-                      <span className="absolute left-1/2 ml-5">
-                        <HintIcon text="成交数量：该笔成交的基础币数量。" />
-                      </span>
+                    <div className="flex items-center justify-center gap-1">
+                      数量
+                      <HintIcon text="成交数量：该笔成交的基础币数量。" />
                     </div>
                   </div>
-                  <div className="h-[calc(100%-72px)] overflow-y-auto px-4 text-xs">
+                  <div className="h-[calc(100%-72px)] overflow-y-auto px-2 text-xs">
                     {loadingTrades ? (
                       <div className="py-4 text-center text-slate-400">
                         加载成交...
                       </div>
                     ) : tradeList.length > 0 ? (
                       tradeList.map((item) => (
-                        <div key={item.id} className="grid grid-cols-3 py-1.5">
-                          <div className="text-center text-slate-500">{item.time}</div>
+                        <div key={item.id} className="grid grid-cols-3 items-center py-1.5">
+                          <div className="text-center tabular-nums text-slate-500">{item.time}</div>
                           <div
-                            className={`text-center ${item.side === "BUY" ? "text-green-400" : "text-red-400"}`}
+                              className={`text-center tabular-nums ${item.side === "BUY" ? "text-green-400" : "text-red-400"}`}
                           >
                             {formatNum(
                               item.price,
                               currentSymbol.pricePrecision,
                             )}
                           </div>
-                          <div className="text-center text-slate-300">
+                          <div className="text-center tabular-nums text-slate-300">
                             {formatNum(
                               item.amount,
                               currentSymbol.amountPrecision,
@@ -1820,33 +2274,38 @@ export default function SpotTradePage() {
               </div>
             </div>
 
-            <div className="min-h-0 min-w-0 xl:col-span-3">
-              <div className="h-full min-h-0 flex flex-col rounded-xl border border-[#243244] bg-[#151d2f]">
-                <div className="flex h-12 flex-shrink-0 items-center justify-between border-b border-[#243244] px-4">
-                  <div className="flex gap-3">
-                    <button
-                      onClick={() => {
-                        setOrderType("limit");
-                        setFormErrors({});
-                      }}
-                      className={`rounded-lg px-3 py-1.5 text-xs ${orderType === "limit" ? "bg-green-500/10 text-green-400" : "text-slate-400 hover:bg-[#0d1422]"}`}
-                    >
-                      限价单
-                    </button>
-                    <button
-                      onClick={() => {
-                        setOrderType("market");
-                        setFormErrors({});
-                      }}
-                      className={`rounded-lg px-3 py-1.5 text-xs ${orderType === "market" ? "bg-green-500/10 text-green-400" : "text-slate-400 hover:bg-[#0d1422]"}`}
-                    >
-                      市价单
-                    </button>
+            <aside className="min-h-0 overflow-hidden rounded-xl border border-[#243244] bg-[#151d2f] xl:col-span-3">
+              <div className="h-full min-h-0 flex flex-col overflow-hidden">
+                <div className="flex h-12 flex-shrink-0 items-center justify-between gap-3 border-b border-[#243244] px-4">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <h3 className="shrink-0 text-sm font-semibold text-white">
+                      现货下单
+                    </h3>
+                    <div className="flex rounded-lg border border-[#243244] bg-[#0d1422] p-0.5">
+                      <button
+                        onClick={() => {
+                          setOrderType("limit");
+                          setFormErrors({});
+                        }}
+                        className={`rounded-md px-2.5 py-1 text-xs transition ${orderType === "limit" ? "bg-green-500/15 text-green-300" : "text-slate-400 hover:text-slate-200"}`}
+                      >
+                        限价单
+                      </button>
+                      <button
+                        onClick={() => {
+                          setOrderType("market");
+                          setFormErrors({});
+                        }}
+                        className={`rounded-md px-2.5 py-1 text-xs transition ${orderType === "market" ? "bg-green-500/15 text-green-300" : "text-slate-400 hover:text-slate-200"}`}
+                      >
+                        市价单
+                      </button>
+                    </div>
                   </div>
                   <div className="flex min-w-0 items-center gap-2">
                     {toast && (
                       <div
-                        className={`max-w-[190px] truncate rounded-md border px-2 py-1 text-xs ${
+                        className={`max-w-[170px] truncate rounded-md border px-2 py-1 text-xs ${
                           toast.type === "success"
                             ? "border-green-500/30 bg-green-500/15 text-green-200"
                             : toast.type === "error"
@@ -1863,180 +2322,274 @@ export default function SpotTradePage() {
                   </div>
                 </div>
 
-                <div className="flex gap-2 border-b border-[#243244] px-4 py-3">
-                  <button
-                    onClick={() => {
-                      setTradeSide("BUY");
-                      setFormErrors({});
-                    }}
-                    className={`flex-1 rounded-lg py-2.5 text-sm font-medium ${tradeSide === "BUY" ? "bg-green-500 text-white" : "bg-green-500/10 text-green-400"}`}
-                  >
-                    买入 {currentSymbol.baseCoin}
-                  </button>
-                  <button
-                    onClick={() => {
-                      setTradeSide("SELL");
-                      setFormErrors({});
-                    }}
-                    className={`flex-1 rounded-lg py-2.5 text-sm font-medium ${tradeSide === "SELL" ? "bg-red-500 text-white" : "bg-red-500/10 text-red-400"}`}
-                  >
-                    卖出 {currentSymbol.baseCoin}
-                  </button>
-                </div>
-
-                <div className="flex-1 overflow-hidden px-4 py-4">
-                  <div className="flex h-full flex-col justify-between space-y-2">
-                    <div className="grid grid-cols-2 gap-3 text-xs">
-                      <div className="rounded-lg bg-[#0d1422] px-3 py-2.5">
-                        <div className="text-slate-500">
-                          可用 {currentSymbol.baseCoin}
-                        </div>
-                        <div className="mt-1 text-white">
-                          {formatNum(
-                            baseBalance.available,
-                            currentSymbol.amountPrecision,
-                          )}
-                        </div>
-                      </div>
-                      <div className="rounded-lg bg-[#0d1422] px-3 py-2.5">
-                        <div className="text-slate-500">
-                          可用 {currentSymbol.quoteCoin}
-                        </div>
-                        <div className="mt-1 text-white">
-                          {formatNum(
-                            quoteBalance.available,
-                            currentSymbol.pricePrecision,
-                          )}
-                        </div>
+                <div className="flex h-[calc(100%-48px)] min-h-0 flex-col overflow-hidden text-xs">
+                  <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-3 py-2">
+                    <div className="flex-shrink-0">
+                      <SectionTitle>交易方向</SectionTitle>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          onClick={() => {
+                            setTradeSide("BUY");
+                            setFormErrors({});
+                          }}
+                          className={`rounded-lg py-2.5 text-sm font-medium transition ${tradeSide === "BUY" ? "bg-green-500 text-white shadow-lg shadow-green-500/10" : "bg-green-500/10 text-green-400 hover:bg-green-500/15"}`}
+                        >
+                          买入 {currentSymbol.baseCoin}
+                        </button>
+                        <button
+                          onClick={() => {
+                            setTradeSide("SELL");
+                            setFormErrors({});
+                          }}
+                          className={`rounded-lg py-2.5 text-sm font-medium transition ${tradeSide === "SELL" ? "bg-red-500 text-white shadow-lg shadow-red-500/10" : "bg-red-500/10 text-red-400 hover:bg-red-500/15"}`}
+                        >
+                          卖出 {currentSymbol.baseCoin}
+                        </button>
                       </div>
                     </div>
 
-                    {orderType === "limit" ? (
-                      <div className="relative">
-                        <div className="mb-1 text-xs">
-                          <span className="flex items-center gap-1 text-slate-400">
-                            价格（{currentSymbol.quoteCoin} /{" "}
-                            {currentSymbol.baseCoin}）
-                            <HintIcon text="限价价格：你愿意买入或卖出的单价。订单只会以该价格或更优价格成交。" />
-                          </span>
-                        </div>
-                        {fieldError("price")}
-                        <input
-                          value={price}
-                          onChange={(e) => handlePriceChange(e.target.value)}
-                          className={getInputClass("price")}
-                          placeholder={`请输入单价`}
-                        />
-                      </div>
-                    ) : (
-                      <div className="relative">
-                        <div className="mb-1 text-xs">
-                          <span className="flex items-center gap-1 text-slate-400">
-                            市价
-                            <HintIcon text="市价单：不指定价格，直接按当前盘口最优可成交价格撮合，实际成交均价可能随盘口深度变化。" />
-                          </span>
-                        </div>
-                        {fieldError("price")}
-                        <input
-                          value={`参考 ${formatNum(currentPrice, currentSymbol.pricePrecision)}`}
-                          disabled
-                          className={disabledInputClass}
-                        />
-                      </div>
-                    )}
-
-                    {tradeSide === "BUY" ? (
-                      <>
-                        <div className="relative">
-                          <div className="mb-1 text-xs">
-                          <span className="flex items-center gap-1 text-slate-400">
-                              总额（{currentSymbol.quoteCoin}）
-                              <HintIcon text="买入总额：计划花费的计价币金额，系统会按价格估算可买入数量。" />
-                            </span>
-                          </div>
-                          {fieldError("total")}
-                          <input
-                            value={total}
-                            onChange={(e) => handleTotalChange(e.target.value)}
-                            className={getInputClass("total")}
-                            placeholder="总额"
-                          />
-                        </div>
-                        <div className="relative">
-                          <div className="mb-1 text-xs">
-                          <span className="flex items-center gap-1 text-slate-400">
-                              预计数量（{currentSymbol.baseCoin}）
-                              <HintIcon text="预计数量：根据价格和买入总额估算得到，实际成交可能因精度和盘口变化略有差异。" />
-                            </span>
-                          </div>
-                          {fieldError("amount")}
-                          <input
-                            value={amount}
-                            disabled
-                            className={disabledInputClass}
-                          />
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <div className="relative">
-                          <div className="mb-1 text-xs">
-                          <span className="flex items-center gap-1 text-slate-400">
-                              数量（{currentSymbol.baseCoin}）
-                              <HintIcon text="卖出数量：你计划卖出的基础币数量。" />
-                            </span>
-                          </div>
-                          {fieldError("amount")}
-                          <input
-                            value={amount}
-                            onChange={(e) => handleAmountChange(e.target.value)}
-                            className={getInputClass("amount")}
-                            placeholder="数量"
-                          />
-                        </div>
-                        <div className="relative">
-                          <div className="mb-1 text-xs">
-                          <span className="flex items-center gap-1 text-slate-400">
-                              预计总额（{currentSymbol.quoteCoin}）
-                              <HintIcon text="预计总额：根据卖出数量和价格估算得到的计价币金额，实际成交可能因盘口变化略有差异。" />
-                            </span>
-                          </div>
-                          {fieldError("total")}
-                          <input
-                            value={total}
-                            disabled
-                            className={disabledInputClass}
-                          />
-                        </div>
-                      </>
-                    )}
-
-                    <div>
-                      <div className="mb-1 flex items-center justify-between text-xs text-slate-400">
-                        <span>
-                          {tradeSide === "BUY"
-                            ? "按可用资金比例"
-                            : "按持仓数量比例"}
-                          <HintIcon text="比例按钮：按当前可用余额或可卖数量快速填充 25%、50%、75%、100%。" />
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-4 gap-2 mt-1">
-                        {[0.25, 0.5, 0.75, 1].map((p) => (
-                          <button
-                            key={p}
-                            onClick={() => setPercent(p)}
-                            className="rounded-lg bg-[#0d1422] py-3 text-xs text-slate-300 transition-colors hover:bg-slate-700"
+                    <div className="flex-shrink-0">
+                      <SectionTitle>账户资产</SectionTitle>
+                      <div className="grid grid-cols-2 gap-3 text-xs">
+                        <div className="rounded-lg border border-[#243244] bg-[#0d1422] px-3 py-2">
+                          <MetricLabel
+                            hint={`当前账户可用于卖出的 ${currentSymbol.baseCoin} 数量，不包含冻结资产。`}
                           >
-                            {p * 100}%
-                          </button>
-                        ))}
+                            可用 {currentSymbol.baseCoin}
+                          </MetricLabel>
+                          <div className="mt-1 truncate text-sm font-semibold text-white">
+                            {formatNum(
+                              baseBalance.available,
+                              currentSymbol.amountPrecision,
+                            )}
+                          </div>
+                        </div>
+                        <div className="rounded-lg border border-[#243244] bg-[#0d1422] px-3 py-2">
+                          <MetricLabel
+                            hint={`当前账户可用于买入的 ${currentSymbol.quoteCoin} 数量，不包含冻结资产。`}
+                          >
+                            可用 {currentSymbol.quoteCoin}
+                          </MetricLabel>
+                          <div className="mt-1 truncate text-sm font-semibold text-white">
+                            {formatNum(
+                              quoteBalance.available,
+                              currentSymbol.pricePrecision,
+                            )}
+                          </div>
+                        </div>
                       </div>
                     </div>
 
+                    <div className="flex-shrink-0">
+                      <SectionTitle>委托信息</SectionTitle>
+                      <div className="space-y-2">
+                        {orderType === "limit" ? (
+                          <div className="relative">
+                            <div className="mb-1 text-xs">
+                              <span className="flex items-center gap-1 text-slate-400">
+                                {tradeSide === "BUY" ? "买入价格" : "卖出价格"}
+                                <RequiredMark />
+                                <HintIcon
+                                  text="限价价格：你愿意买入或卖出的单价。订单只会以该价格或更优价格成交。"
+                                  formula="成交额 = 价格 × 数量"
+                                />
+                              </span>
+                            </div>
+                            {fieldError("price")}
+                            <UnitInput
+                              value={price}
+                              onChange={handlePriceChange}
+                              className={getInputClass("price")}
+                              placeholder="请输入单价"
+                              unit={`${currentSymbol.quoteCoin}/${currentSymbol.baseCoin}`}
+                            />
+                          </div>
+                        ) : (
+                          <div className="relative">
+                            <div className="mb-1 text-xs">
+                              <span className="flex items-center gap-1 text-slate-400">
+                                市价参考
+                                <HintIcon text="市价单：不指定价格，直接按当前盘口最优可成交价格撮合。实际成交均价可能随盘口深度变化，不保证等于当前最新价。" />
+                              </span>
+                            </div>
+                            {fieldError("price")}
+                            <UnitInput
+                              value={`参考 ${formatNum(currentPrice, currentSymbol.pricePrecision)}`}
+                              disabled
+                              className={disabledInputClass}
+                              unit={`${currentSymbol.quoteCoin}/${currentSymbol.baseCoin}`}
+                            />
+                          </div>
+                        )}
+
+                        {tradeSide === "BUY" ? (
+                          <>
+                            <div className="relative">
+                              <div className="mb-1 flex items-center justify-between text-xs">
+                                <span className="flex items-center gap-1 text-slate-400">
+                                  支付金额
+                                  <RequiredMark />
+                                  <HintIcon
+                                    text="买入总额：计划花费的计价币金额。"
+                                    formula="预计数量 = 买入总额 / 参考价格"
+                                  />
+                                </span>
+                                <div className="flex gap-1">
+                                  {[0.25, 0.5, 0.75, 1].map((p) => (
+                                    <button
+                                      key={p}
+                                      type="button"
+                                      onClick={() => setPercent(p)}
+                                      className="rounded border border-[#243244] px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:border-green-500/40 hover:text-green-300"
+                                    >
+                                      {p * 100}%
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                              {fieldError("total")}
+                              <UnitInput
+                                value={total}
+                                onChange={handleTotalChange}
+                                className={getInputClass("total")}
+                                placeholder="请输入支付金额"
+                                unit={currentSymbol.quoteCoin}
+                              />
+                            </div>
+                            <div className="relative">
+                              <div className="mb-1 text-xs">
+                                <span className="flex items-center gap-1 text-slate-400">
+                                  预计买入数量
+                                  <HintIcon
+                                    text="预计数量：根据价格和买入总额估算得到，实际成交数量可能因精度、手续费和盘口变化略有差异。"
+                                    formula="预计数量 = 买入总额 / 参考价格"
+                                  />
+                                </span>
+                              </div>
+                              {fieldError("amount")}
+                              <CalculatedValue
+                                value={amount}
+                                unit={currentSymbol.baseCoin}
+                              />
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="relative">
+                              <div className="mb-1 flex items-center justify-between text-xs">
+                                <span className="flex items-center gap-1 text-slate-400">
+                                  卖出数量
+                                  <RequiredMark />
+                                  <HintIcon
+                                    text="卖出数量：你计划卖出的基础币数量。"
+                                    formula="预计总额 = 卖出数量 × 参考价格"
+                                  />
+                                </span>
+                                <div className="flex gap-1">
+                                  {[0.25, 0.5, 0.75, 1].map((p) => (
+                                    <button
+                                      key={p}
+                                      type="button"
+                                      onClick={() => setPercent(p)}
+                                      className="rounded border border-[#243244] px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:border-red-500/40 hover:text-red-300"
+                                    >
+                                      {p * 100}%
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                              {fieldError("amount")}
+                              <UnitInput
+                                value={amount}
+                                onChange={handleAmountChange}
+                                className={getInputClass("amount")}
+                                placeholder="请输入卖出数量"
+                                unit={currentSymbol.baseCoin}
+                              />
+                            </div>
+                            <div className="relative">
+                              <div className="mb-1 text-xs">
+                                <span className="flex items-center gap-1 text-slate-400">
+                                  预计收款
+                                  <HintIcon
+                                    text="预计总额：根据卖出数量和价格估算得到，实际成交额可能因盘口变化略有差异。"
+                                    formula="预计总额 = 卖出数量 × 参考价格"
+                                  />
+                                </span>
+                              </div>
+                              {fieldError("total")}
+                              <CalculatedValue
+                                value={total}
+                                unit={currentSymbol.quoteCoin}
+                              />
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex-shrink-0">
+                      <SectionTitle
+                        right={
+                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                            下单前检查
+                            <HintIcon text="下单提醒用于帮助用户确认订单行为，不参与实际撮合。真正成交结果以后端撮合引擎为准。" />
+                          </span>
+                        }
+                      >
+                        下单提醒
+                      </SectionTitle>
+                      <div className="rounded-lg border border-[#243244] bg-[#0d1422] p-2 text-xs">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <div className="rounded-md bg-[#111a2b] px-2 py-1.5">
+                            <MetricLabel hint="限价单按委托价或更优价成交；市价单按当前盘口快速成交，实际成交价可能有滑点。">
+                              订单规则
+                            </MetricLabel>
+                            <div
+                              className={`mt-1 text-[11px] font-medium ${tradeSide === "BUY" ? "text-green-300" : "text-red-300"}`}
+                            >
+                              {tradeSide === "BUY" ? "买入" : "卖出"} ·{" "}
+                              {orderType === "limit" ? "限价" : "市价"}
+                            </div>
+                          </div>
+
+                          <div className="rounded-md bg-[#111a2b] px-2 py-1.5">
+                            <MetricLabel
+                              hint="买一是最高买价，卖一是最低卖价，价差越小代表盘口越紧。"
+                              formula="价差 = 卖一 - 买一"
+                            >
+                              盘口参考
+                            </MetricLabel>
+                            <div className="mt-1 whitespace-nowrap text-[11px] text-slate-400 tabular-nums">
+                              价差 {formatNum(spread, currentSymbol.pricePrecision)}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-md bg-[#111a2b] px-2 py-1.5">
+                          <MetricLabel hint="用于快速判断这笔委托是否会立即吃单。限价买单价格高于卖一、限价卖单价格低于买一时，更可能立即成交。">
+                            成交倾向
+                          </MetricLabel>
+                          <span className="truncate text-[11px] text-slate-300 tabular-nums">
+                            {orderType === "market"
+                              ? "按盘口立即撮合"
+                              : tradeSide === "BUY"
+                                ? Number(price || 0) >= bestAsk && bestAsk > 0
+                                  ? "可能立即成交"
+                                  : "可能进入委托"
+                                : Number(price || 0) <= bestBid && bestBid > 0
+                                  ? "可能立即成交"
+                                  : "可能进入委托"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex-shrink-0 border-t border-[#243244] bg-[#151d2f] px-3 py-2">
                     <button
                       onClick={handleOrder}
                       disabled={submitting}
-                      className={`w-full rounded-lg py-2.5 text-sm font-medium text-white ${tradeSide === "BUY" ? "bg-green-500" : "bg-red-500"} disabled:opacity-60`}
+                      className={`h-10 w-full rounded-lg text-sm font-medium text-white transition ${tradeSide === "BUY" ? "bg-green-500 hover:bg-green-400" : "bg-red-500 hover:bg-red-400"} disabled:cursor-not-allowed disabled:bg-slate-600 disabled:opacity-70`}
                     >
                       {submitting
                         ? "提交中..."
@@ -2045,10 +2598,82 @@ export default function SpotTradePage() {
                   </div>
                 </div>
               </div>
+            </aside>
+        </main>
+      </div>
+      {confirmOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4">
+          <div className="w-full max-w-md overflow-hidden rounded-xl border border-[#243244] bg-[#151d2f] shadow-2xl">
+            <div className="border-b border-[#243244] px-5 py-4">
+              <div className="text-base font-semibold text-white">确认下单</div>
+              <div className="mt-1 text-xs text-slate-500">
+                请确认委托信息，提交后将进入撮合流程。
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3 px-5 py-4 text-xs text-slate-400">
+              <div>
+                <div>交易对</div>
+                <div className="mt-1 font-semibold text-slate-100">
+                  {currentSymbol.symbol}
+                </div>
+              </div>
+              <div>
+                <div>方向</div>
+                <div
+                  className={`mt-1 font-semibold ${confirmOrder.side === "BUY" ? "text-green-300" : "text-red-300"}`}
+                >
+                  {confirmOrder.side === "BUY" ? "买入" : "卖出"}
+                </div>
+              </div>
+              <div>
+                <div>订单类型</div>
+                <div className="mt-1 text-slate-100">
+                  {confirmOrder.type === "limit" ? "限价单" : "市价单"}
+                </div>
+              </div>
+              <div>
+                <div>参考价格</div>
+                <div className="mt-1 text-slate-100 tabular-nums">
+                  {confirmOrder.type === "market"
+                    ? "市价"
+                    : formatNum(confirmOrder.price, currentSymbol.pricePrecision)}
+                </div>
+              </div>
+              <div>
+                <div>数量</div>
+                <div className="mt-1 text-slate-100 tabular-nums">
+                  {formatNum(confirmOrder.amount, currentSymbol.amountPrecision)}{" "}
+                  {currentSymbol.baseCoin}
+                </div>
+              </div>
+              <div>
+                <div>预计成交额</div>
+                <div className="mt-1 text-slate-100 tabular-nums">
+                  {formatNum(confirmOrder.total, currentSymbol.pricePrecision)}{" "}
+                  {currentSymbol.quoteCoin}
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-3 border-t border-[#243244] px-5 py-4">
+              <button
+                type="button"
+                onClick={() => setConfirmOrder(null)}
+                className="rounded-lg border border-[#2f3b52] px-4 py-2 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={submitConfirmedOrder}
+                className={`rounded-lg px-4 py-2 text-xs font-semibold text-white transition disabled:cursor-not-allowed disabled:bg-slate-600 ${confirmOrder.side === "BUY" ? "bg-green-500 hover:bg-green-400" : "bg-red-500 hover:bg-red-400"}`}
+              >
+                {submitting ? "提交中..." : "确认提交"}
+              </button>
             </div>
           </div>
         </div>
-      </div>
+      )}
       {detailOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4">
           <div className="w-full max-w-3xl rounded-xl border border-[#243244] bg-[#151d2f] shadow-2xl">
@@ -2070,13 +2695,21 @@ export default function SpotTradePage() {
             <div className="grid grid-cols-2 gap-3 px-5 py-4 text-xs text-slate-400 md:grid-cols-4">
               <div>
                 <div>方向</div>
-                <div className={detailOrder.side === "buy" ? "mt-1 text-green-400" : "mt-1 text-red-400"}>
+                <div
+                  className={
+                    detailOrder.side === "buy"
+                      ? "mt-1 text-green-400"
+                      : "mt-1 text-red-400"
+                  }
+                >
                   {detailOrder.side === "buy" ? "买入" : "卖出"}
                 </div>
               </div>
               <div>
                 <div>状态</div>
-                <div className="mt-1 text-slate-200">{getOrderStatusText(detailOrder.status)}</div>
+                <div className="mt-1 text-slate-200">
+                  {getOrderStatusText(detailOrder.status)}
+                </div>
               </div>
               <div>
                 <div>委托价</div>
@@ -2099,16 +2732,23 @@ export default function SpotTradePage() {
               <div>
                 <div>成交数量</div>
                 <div className="mt-1 text-slate-200">
-                  {formatNum(detailOrder.dealAmount, currentSymbol.amountPrecision)}
+                  {formatNum(
+                    detailOrder.dealAmount,
+                    currentSymbol.amountPrecision,
+                  )}
                 </div>
               </div>
               <div>
                 <div>订单时间</div>
-                <div className="mt-1 text-slate-200">{formatOrderTime(detailOrder.createTime)}</div>
+                <div className="mt-1 text-slate-200">
+                  {formatOrderTime(detailOrder.createTime)}
+                </div>
               </div>
               <div>
                 <div>完成/撤单时间</div>
-                <div className="mt-1 text-slate-200">{formatOrderTime(detailOrder.finishTime)}</div>
+                <div className="mt-1 text-slate-200">
+                  {formatOrderTime(detailOrder.finishTime)}
+                </div>
               </div>
             </div>
 
@@ -2123,7 +2763,9 @@ export default function SpotTradePage() {
                 </div>
                 <div className="max-h-56 overflow-y-auto text-xs">
                   {loadingDetailTrades ? (
-                    <div className="py-8 text-center text-slate-400">加载中...</div>
+                    <div className="py-8 text-center text-slate-400">
+                      加载中...
+                    </div>
                   ) : detailTrades.length > 0 ? (
                     detailTrades.map((trade) => (
                       <div
@@ -2134,18 +2776,29 @@ export default function SpotTradePage() {
                           {formatOrderTime(trade.createdAt ?? trade.CreatedAt)}
                         </div>
                         <div className="text-right text-slate-200">
-                          {formatNum(trade.price ?? trade.Price, currentSymbol.pricePrecision)}
+                          {formatNum(
+                            trade.price ?? trade.Price,
+                            currentSymbol.pricePrecision,
+                          )}
                         </div>
                         <div className="text-right text-slate-300">
-                          {formatNum(trade.amount ?? trade.Amount, currentSymbol.amountPrecision)}
+                          {formatNum(
+                            trade.amount ?? trade.Amount,
+                            currentSymbol.amountPrecision,
+                          )}
                         </div>
                         <div className="text-right text-slate-300">
-                          {formatNum(trade.total ?? trade.Total, currentSymbol.pricePrecision)}
+                          {formatNum(
+                            trade.total ?? trade.Total,
+                            currentSymbol.pricePrecision,
+                          )}
                         </div>
                       </div>
                     ))
                   ) : (
-                    <div className="py-8 text-center text-slate-400">暂无成交记录</div>
+                    <div className="py-8 text-center text-slate-400">
+                      暂无成交记录
+                    </div>
                   )}
                 </div>
               </div>
@@ -2156,3 +2809,4 @@ export default function SpotTradePage() {
     </div>
   );
 }
+

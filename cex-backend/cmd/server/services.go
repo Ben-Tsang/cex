@@ -102,6 +102,7 @@ func initAllServices(gormDB *gorm.DB, wsManager *wsCore.Manager) *Services {
 	perpetualPositionSvc := perpetualService.NewPerpetualPositionService(perpetualPositionRepo)
 	perpetualTradeSvc := perpetualService.NewPerpetualTradeService(perpetualTradeRepo)
 	perpetualMarketSvc := perpetualService.NewPerpetualMarketService(perpetualTradeRepo, spotSvc)
+	perpetualOrderSvc.SetMarketService(perpetualMarketSvc)
 	perpetualBalanceFlowSvc := perpetualService.NewPerpetualBalanceFlowService(perpetualBalanceFlowRepo)
 	perpetualFundingRateSvc := perpetualService.NewPerpetualFundingRateService(
 		perpetualFundingRateRepo,
@@ -123,6 +124,7 @@ func initAllServices(gormDB *gorm.DB, wsManager *wsCore.Manager) *Services {
 		userRepo,
 		perpetualAccountRepo,
 		perpetualContractRepo,
+		perpetualPositionRepo,
 		perpetualOrderSvc,
 	)
 

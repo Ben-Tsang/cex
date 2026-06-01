@@ -3,8 +3,8 @@ package service
 import (
 	"cex_backend/internal/biz/perpetual/model"
 	"cex_backend/internal/biz/perpetual/repo"
+	kline "cex_backend/internal/biz/perpetual/service/kline"
 	spotService "cex_backend/internal/biz/spot/service"
-	"cex_backend/internal/biz/spot/service/kline"
 	perpetualEngine "cex_backend/internal/engine/core/perpetual"
 	"errors"
 	"math"
@@ -75,17 +75,78 @@ func (s *PerpetualMarketService) GetPrice(symbol string) (map[string]any, error)
 		markPrice = contractPrice
 	}
 	fundingRate := clampFloat(premiumRate*100, -0.75, 0.75)
+	ticker, err := s.tradeRepo.BuildTicker24h(symbol, time.Now().Add(-24*time.Hour))
+	if err != nil {
+		return nil, err
+	}
+	lastPrice := contractPrice
+	if ticker.LastPrice > 0 {
+		lastPrice = ticker.LastPrice
+	}
+	high24h := ticker.High24h
+	if high24h <= 0 {
+		high24h = contractPrice
+	}
+	low24h := ticker.Low24h
+	if low24h <= 0 {
+		low24h = contractPrice
+	}
 	return map[string]any{
 		"symbol":          symbol,
-		"lastPrice":       contractPrice,
+		"lastPrice":       lastPrice,
 		"indexPrice":      indexPrice,
 		"markPrice":       markPrice,
+		"open24h":         ticker.Open24h,
+		"high24h":         high24h,
+		"low24h":          low24h,
+		"volume24h":       ticker.Volume24h,
+		"turnover24h":     ticker.Turnover24h,
+		"amount24h":       ticker.Turnover24h,
+		"volume":          ticker.Volume24h,
+		"amount":          ticker.Turnover24h,
+		"changeRate":      ticker.ChangeRate,
 		"premiumRate":     premiumRate * 100,
 		"markPremiumRate": markPremiumRate * 100,
 		"fundingRate":     fundingRate,
 		"source":          "spot_ticker",
 		"formula":         "markPrice = indexPrice * (1 + clamp((contractPrice-indexPrice)/indexPrice, -0.05%, 0.05%))",
 	}, nil
+}
+
+// BuildTickerFromTrade 基于最新成交构建永续 ticker 推送负载。
+func (s *PerpetualMarketService) BuildTickerFromTrade(trade *model.PerpetualTrade) (map[string]any, error) {
+	if trade == nil || trade.Symbol == "" {
+		return nil, errors.New("perpetual trade required")
+	}
+	data, err := s.GetPrice(trade.Symbol)
+	if err != nil {
+		return nil, err
+	}
+	open24h := toFloat64(data["open24h"])
+	if open24h <= 0 {
+		open24h = trade.Price
+		data["open24h"] = open24h
+	}
+	turnover := trade.Notional
+	if turnover <= 0 {
+		turnover = trade.Price * trade.Amount
+	}
+	data["lastPrice"] = trade.Price
+	data["high24h"] = math.Max(toFloat64(data["high24h"]), trade.Price)
+	low24h := toFloat64(data["low24h"])
+	if low24h <= 0 || trade.Price < low24h {
+		low24h = trade.Price
+	}
+	data["low24h"] = low24h
+	data["volume24h"] = toFloat64(data["volume24h"]) + trade.Amount
+	data["turnover24h"] = toFloat64(data["turnover24h"]) + turnover
+	data["amount24h"] = data["turnover24h"]
+	data["volume"] = data["volume24h"]
+	data["amount"] = data["turnover24h"]
+	if open24h > 0 {
+		data["changeRate"] = (trade.Price - open24h) / open24h * 100
+	}
+	return data, nil
 }
 
 // GetKline 从永续合约成交表聚合生成 K 线。
@@ -112,27 +173,64 @@ func (s *PerpetualMarketService) GetKline(symbol, interval, startTime, endTime s
 		}
 	}
 
-	trades, err := s.tradeRepo.ListBySymbolTimeRange(symbol, start, end)
+	// 优先读取 InfluxDB 中已持久化的永续 K 线；InfluxDB 不可用时降级为从成交聚合。
+	list, err := kline.QueryHistory(symbol, interval, start.UnixMilli(), end.UnixMilli(), 200)
 	if err != nil {
-		return nil, err
+		list = nil
 	}
-	list := buildPerpetualKlineFromTrades(symbol, interval, trades, 200)
-	if len(list) == 0 {
-		extendedStart := start.Add(-7 * 24 * time.Hour)
-		trades, err = s.tradeRepo.ListBySymbolTimeRange(symbol, extendedStart, end)
-		if err != nil {
-			return nil, err
+
+	// InfluxDB 缺最近窗口或数据不足时，用 perpetual_trades 回补，并补写回 InfluxDB。
+	if shouldBackfillPerpetualKline(list, interval, end.UnixMilli(), 200) {
+		trades, terr := s.tradeRepo.ListBySymbolTimeRange(symbol, start, end)
+		if terr != nil {
+			return nil, terr
 		}
-		list = buildPerpetualKlineFromTrades(symbol, interval, trades, 200)
+		patch := buildPerpetualKlineFromTrades(symbol, interval, trades, 200)
+		if len(patch) == 0 {
+			extendedStart := start.Add(-7 * 24 * time.Hour)
+			trades, terr = s.tradeRepo.ListBySymbolTimeRange(symbol, extendedStart, end)
+			if terr != nil {
+				return nil, terr
+			}
+			patch = buildPerpetualKlineFromTrades(symbol, interval, trades, 200)
+		}
+		if len(patch) > 0 {
+			list = mergePerpetualKlineList(list, patch, 200)
+			persistPerpetualKlines(patch)
+		}
 	}
 	if len(list) < 200 {
-		trades, err = s.tradeRepo.ListRecentForKline(symbol, 50000)
-		if err != nil {
-			return nil, err
+		trades, terr := s.tradeRepo.ListRecentForKline(symbol, 50000)
+		if terr != nil {
+			return nil, terr
 		}
-		list = mergePerpetualKlineList(list, buildPerpetualKlineFromTrades(symbol, interval, trades, 200), 200)
+		patch := buildPerpetualKlineFromTrades(symbol, interval, trades, 200)
+		if len(patch) > 0 {
+			list = mergePerpetualKlineList(list, patch, 200)
+			persistPerpetualKlines(patch)
+		}
 	}
 	return list, nil
+}
+
+// shouldBackfillPerpetualKline 判断 InfluxDB 返回的 K 线是否需要用成交表补齐。
+// InfluxDB 可能只缺最近几根，不能只在完全为空时才回退，否则刷新会短暂空窗。
+func shouldBackfillPerpetualKline(list []kline.Kline, interval string, end int64, limit int) bool {
+	if len(list) == 0 || len(list) < limit {
+		return true
+	}
+	last := list[len(list)-1]
+	periodMS := perpetualKlinePeriodMilliseconds(interval)
+	currentStart := (end / periodMS) * periodMS
+	return last.StartTime < currentStart-periodMS
+}
+
+// persistPerpetualKlines 把成交回补出来的 K 线补写回 InfluxDB，保证下次刷新可直接命中。
+func persistPerpetualKlines(list []kline.Kline) {
+	for i := range list {
+		item := list[i]
+		kline.SendAsync(&item)
+	}
 }
 
 // indexPrice 返回指数价格，当前阶段使用本平台现货最新价作为单一指数源。
@@ -357,4 +455,23 @@ func calcPerpetualPremiumRate(contractPrice float64, indexPrice float64) float64
 // clampFloat 把浮点值限制在指定范围内。
 func clampFloat(value float64, minValue float64, maxValue float64) float64 {
 	return math.Max(minValue, math.Min(maxValue, value))
+}
+
+func toFloat64(value any) float64 {
+	switch v := value.(type) {
+	case float64:
+		return v
+	case float32:
+		return float64(v)
+	case int:
+		return float64(v)
+	case int64:
+		return float64(v)
+	case uint:
+		return float64(v)
+	case uint64:
+		return float64(v)
+	default:
+		return 0
+	}
 }

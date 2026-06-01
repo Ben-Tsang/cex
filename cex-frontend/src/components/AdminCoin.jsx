@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { FiX } from "react-icons/fi";
 import coinApi from "@/js/api/coinApi";
 
 const DEFAULT_FORM = {
@@ -60,6 +61,30 @@ function SwitchField({ checked, onChange, label, highlight = false }) {
   );
 }
 
+function RequiredLabel({ children }) {
+  return (
+    <label className="mb-2 block text-sm text-slate-300">
+      {children}
+      <span className="ml-1 text-red-400">*</span>
+    </label>
+  );
+}
+
+function FieldError({ children }) {
+  if (!children) return null;
+  return <div className="mt-1 text-xs text-red-300">{children}</div>;
+}
+
+function getCoinFormErrors(data) {
+  const errors = {};
+  if (!data.coinCode?.trim()) errors.coinCode = "请输入币种代码";
+  if (!data.coinName?.trim()) errors.coinName = "请输入币种名称";
+  if (Number.isNaN(Number(data.precision)) || Number(data.precision) < 0) {
+    errors.precision = "小数精度必须大于等于 0";
+  }
+  return errors;
+}
+
 export default function AdminCoin() {
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -73,6 +98,7 @@ export default function AdminCoin() {
   const [searchKeyword, setSearchKeyword] = useState(keyword);
 
   const [formData, setFormData] = useState(DEFAULT_FORM);
+  const [formErrors, setFormErrors] = useState({});
   const [createVisible, setCreateVisible] = useState(false);
 
   const [editVisible, setEditVisible] = useState(false);
@@ -118,16 +144,10 @@ export default function AdminCoin() {
   };
 
   const validateForm = (data) => {
-    if (!data.coinCode?.trim()) {
-      showToast("请输入币种代码", "error");
-      return false;
-    }
-    if (!data.coinName?.trim()) {
-      showToast("请输入币种名称", "error");
-      return false;
-    }
-    if (Number.isNaN(Number(data.precision)) || Number(data.precision) < 0) {
-      showToast("小数精度不能为空，且必须大于等于0", "error");
+    const errors = getCoinFormErrors(data);
+    setFormErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      showToast("请检查表单必填项", "error");
       return false;
     }
     return true;
@@ -189,6 +209,7 @@ export default function AdminCoin() {
 
   const handleInputChange = (setter) => (e) => {
     const { name, value, type, checked } = e.target;
+    setFormErrors((prev) => ({ ...prev, [name]: "" }));
     setter((prev) => ({
       ...prev,
       [name]:
@@ -198,6 +219,19 @@ export default function AdminCoin() {
             ? Number(value)
             : value,
     }));
+  };
+
+  const handleOpenCreate = () => {
+    setFormData(DEFAULT_FORM);
+    setFormErrors({});
+    setCreateVisible(true);
+  };
+
+  const handleCloseCreate = () => {
+    if (createLoading) return;
+    setCreateVisible(false);
+    setFormData(DEFAULT_FORM);
+    setFormErrors({});
   };
 
   const handleOpenEdit = (item) => {
@@ -221,6 +255,7 @@ export default function AdminCoin() {
       await coinApi.create(buildSubmitData(formData));
       showToast("创建成功");
       setFormData(DEFAULT_FORM);
+      setFormErrors({});
       setCreateVisible(false);
 
       if (pageNo !== 1) {
@@ -316,20 +351,18 @@ export default function AdminCoin() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setCreateVisible(false)}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-lg leading-none text-slate-300 transition hover:bg-slate-700 hover:text-white"
+                  onClick={handleCloseCreate}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-800 hover:text-white"
                   aria-label="关闭弹窗"
                 >
-                  ×
+                  <FiX />
                 </button>
               </div>
 
               <div className="max-h-[calc(90vh-146px)] overflow-y-auto px-6 py-5">
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
             <div>
-              <label className="mb-2 block text-sm text-slate-300">
-                币种代码
-              </label>
+              <RequiredLabel>币种代码</RequiredLabel>
               <input
                 name="coinCode"
                 value={formData.coinCode}
@@ -337,12 +370,11 @@ export default function AdminCoin() {
                 placeholder="如 BTC / ETH / USDT"
                 className="w-full rounded-xl border border-slate-700 bg-[#0f121b] px-3 py-2.5 text-white outline-none transition focus:border-blue-500"
               />
+              <FieldError>{formErrors.coinCode}</FieldError>
             </div>
 
             <div>
-              <label className="mb-2 block text-sm text-slate-300">
-                币种名称
-              </label>
+              <RequiredLabel>币种名称</RequiredLabel>
               <input
                 name="coinName"
                 value={formData.coinName}
@@ -350,12 +382,11 @@ export default function AdminCoin() {
                 placeholder="如 Bitcoin"
                 className="w-full rounded-xl border border-slate-700 bg-[#0f121b] px-3 py-2.5 text-white outline-none transition focus:border-blue-500"
               />
+              <FieldError>{formErrors.coinName}</FieldError>
             </div>
 
             <div>
-              <label className="mb-2 block text-sm text-slate-300">
-                小数精度
-              </label>
+              <RequiredLabel>小数精度</RequiredLabel>
               <input
                 type="number"
                 name="precision"
@@ -364,6 +395,7 @@ export default function AdminCoin() {
                 onChange={handleInputChange(setFormData)}
                 className="w-full rounded-xl border border-slate-700 bg-[#0f121b] px-3 py-2.5 text-white outline-none transition focus:border-blue-500"
               />
+              <FieldError>{formErrors.precision}</FieldError>
             </div>
 
             <div>
@@ -414,7 +446,10 @@ export default function AdminCoin() {
 
               <div className="flex justify-end gap-3 border-t border-slate-800 px-6 py-4">
             <button
-              onClick={() => setFormData(DEFAULT_FORM)}
+              onClick={() => {
+                setFormData(DEFAULT_FORM);
+                setFormErrors({});
+              }}
               disabled={createLoading}
               className="rounded-xl border border-slate-700 bg-slate-800 px-6 py-2.5 text-sm font-medium text-slate-200 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
@@ -437,13 +472,6 @@ export default function AdminCoin() {
           <div className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex items-center gap-3">
               <h2 className="text-lg font-semibold">币种列表</h2>
-              <button
-                type="button"
-                onClick={() => setCreateVisible(true)}
-                className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-700"
-              >
-                新增
-              </button>
             </div>
 
             <div className="flex flex-col gap-2 sm:flex-row">
@@ -465,6 +493,13 @@ export default function AdminCoin() {
                 className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm font-medium text-slate-200 hover:bg-slate-700"
               >
                 重置
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenCreate}
+                className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-700"
+              >
+                新增
               </button>
             </div>
           </div>
