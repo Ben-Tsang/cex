@@ -14,6 +14,7 @@ import {
 } from "react-icons/fi";
 import perpetualApi from "@/js/api/perpetualApi";
 import userBalanceApi from "@/js/api/userBalanceApi";
+import TokenManager from "@/js/utils/token";
 import { privateWS, publicWS } from "@/js/websocket/wsManager";
 
 const PERIODS = [
@@ -676,6 +677,7 @@ export default function Perpetual() {
   const [takeProfitPrice, setTakeProfitPrice] = useState("");
   const [stopLossPrice, setStopLossPrice] = useState("");
   const [errors, setErrors] = useState({});
+  const [isLoggedIn, setIsLoggedIn] = useState(() => TokenManager.isLogin());
 
   const contract = useMemo(
     () => contracts.find((item) => item.symbol === symbol) || DEFAULT_CONTRACT,
@@ -728,6 +730,7 @@ export default function Perpetual() {
     side: orderSide,
     available: availableMargin,
   });
+  const activePerpetualOrders = tab === "open" ? openOrders : historyOrders;
   const insufficient = estimate.margin > 0 && estimate.remain < 0;
   const submitDisabled =
     insufficient || num(amount) < contract.minAmount || effectivePrice <= 0;
@@ -786,6 +789,14 @@ export default function Perpetual() {
   };
 
   const loadUserData = async () => {
+    if (!TokenManager.isLogin()) {
+      setAccount({ availableMargin: 0, balance: 0 });
+      setSpotBalances([]);
+      setPositions([]);
+      setOpenOrders([]);
+      setHistoryOrders([]);
+      return;
+    }
     const params = { symbol };
     const [accountRes, balanceRes, positionRes, openRes, historyRes] =
       await Promise.allSettled([
@@ -906,7 +917,7 @@ export default function Perpetual() {
 
   useEffect(() => {
     publicWS.connect();
-    privateWS.connect();
+    if (TokenManager.isLogin()) privateWS.connect();
     // 切换交易对：重置序列号基线，避免用上一个交易对的序号误判缺口。
     depthSeqRef.current = null;
     const topics = [
@@ -1005,6 +1016,15 @@ export default function Perpetual() {
       offPrivate();
       offPrivateRefresh();
     };
+  }, [symbol]);
+
+  useEffect(() => {
+    const handleAuthChanged = () => {
+      setIsLoggedIn(TokenManager.isLogin());
+      loadUserData();
+    };
+    window.addEventListener("cex:auth-changed", handleAuthChanged);
+    return () => window.removeEventListener("cex:auth-changed", handleAuthChanged);
   }, [symbol]);
 
   // 永续 K 线实时推送：撮合产生新成交后，后端按 perpetual_kline:SYMBOL:PERIOD 推送当前 K 线，
@@ -1166,6 +1186,13 @@ export default function Perpetual() {
   };
 
   const submitOrder = async () => {
+    if (!TokenManager.isLogin()) {
+      const message = "请先登录后下单";
+      setFormWarning(message);
+      showToast(message, "error");
+      window.dispatchEvent(new Event("cex:auth-required"));
+      return;
+    }
     if (!validate()) return;
     setFormWarning("");
     const side = reduceOnly
@@ -1420,11 +1447,8 @@ export default function Perpetual() {
   };
 
   const EmptyState = ({ title, desc }) => (
-    <div className="flex h-full min-h-[160px] flex-col items-center justify-center border-t border-[#243244]/60 px-4 text-center">
-      <div className="rounded-full border border-[#243244] bg-[#0d1422] px-3 py-1 text-xs text-slate-500">
-        暂无数据
-      </div>
-      <div className="mt-3 text-sm font-medium text-slate-400">{title}</div>
+    <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center px-4 text-center">
+      <div className="text-sm font-medium text-slate-400">{title}</div>
       {desc && <div className="mt-1 text-xs text-slate-600">{desc}</div>}
     </div>
   );
@@ -1461,11 +1485,23 @@ export default function Perpetual() {
         <tr>
           <td colSpan={isOpenTab ? 8 : 7}>
             <EmptyState
-              title={type === "open" ? "暂无当前委托" : "暂无历史委托"}
+              title={
+                !isLoggedIn
+                  ? type === "open"
+                    ? "登录后查看当前委托"
+                    : "登录后查看历史委托"
+                  : type === "open"
+                    ? "暂无当前委托"
+                    : "暂无历史委托"
+              }
               desc={
-                type === "open"
-                  ? "提交限价单后会显示在这里，可快速撤单。"
-                  : "成交、撤销、拒绝的订单会沉淀到这里。"
+                !isLoggedIn
+                  ? type === "open"
+                    ? "登录后可查看当前委托并进行撤单操作。"
+                    : "登录后可查看成交、撤销和历史委托记录。"
+                  : type === "open"
+                    ? "提交限价单后会显示在这里，可快速撤单。"
+                    : "成交、撤销、拒绝的订单会沉淀到这里。"
               }
             />
           </td>
@@ -1870,8 +1906,9 @@ export default function Perpetual() {
                 </div>
 
                 {tab === "positions" ? (
-                  <div className="min-h-0 min-w-0 flex-1 overflow-auto">
-                    <table className="w-full table-fixed text-sm">
+                  positions.length ? (
+                    <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+                      <table className="w-full table-fixed text-sm">
                       <thead className="sticky top-0 z-10 bg-[#151d2f] text-xs font-medium text-slate-400 shadow-[0_1px_0_0_#243244]">
                         <tr>
                           <th className="w-[15%] px-2 py-2.5 text-left">
@@ -1925,8 +1962,7 @@ export default function Perpetual() {
                         </tr>
                       </thead>
                       <tbody>
-                        {positions.length ? (
-                          positions.map((p) => {
+                        {positions.map((p) => {
                             const meta = getContractBySymbol(p.symbol);
                             const isShort = p.side === "short";
                             const livePnl = calcPositionPnl(p);
@@ -2066,23 +2102,24 @@ export default function Perpetual() {
                                 </td>
                               </tr>
                             );
-                          })
-                        ) : (
-                          <tr>
-                            <td colSpan={7}>
-                              <EmptyState
-                                title="暂无持仓"
-                                desc="开仓成交后，仓位会出现在这里。"
-                              />
-                            </td>
-                          </tr>
-                        )}
+                          })}
                       </tbody>
-                    </table>
-                  </div>
+                      </table>
+                    </div>
+                  ) : (
+                    <EmptyState
+                      title={isLoggedIn ? "暂无持仓" : "登录后查看持仓"}
+                      desc={
+                        isLoggedIn
+                          ? "开仓成交后，仓位会出现在这里。"
+                          : "登录后可查看持仓、盈亏和强平风险。"
+                      }
+                    />
+                  )
                 ) : (
-                  <div className="min-h-0 min-w-0 flex-1 overflow-auto">
-                    <table className="w-full table-fixed text-sm">
+                  activePerpetualOrders.length ? (
+                    <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+                      <table className="w-full table-fixed text-sm">
                       <thead className="sticky top-0 z-10 bg-[#151d2f] text-xs font-medium text-slate-400 shadow-[0_1px_0_0_#243244]">
                         <tr>
                           <th className="w-[16%] px-2 py-2.5 text-left">
@@ -2136,13 +2173,32 @@ export default function Perpetual() {
                         </tr>
                       </thead>
                       <tbody>
-                        {renderRows(
-                          tab === "open" ? openOrders : historyOrders,
-                          tab,
-                        )}
+                        {renderRows(activePerpetualOrders, tab)}
                       </tbody>
-                    </table>
-                  </div>
+                      </table>
+                    </div>
+                  ) : (
+                    <EmptyState
+                      title={
+                        !isLoggedIn
+                          ? tab === "open"
+                            ? "登录后查看当前委托"
+                            : "登录后查看历史委托"
+                          : tab === "open"
+                            ? "暂无当前委托"
+                            : "暂无历史委托"
+                      }
+                      desc={
+                        !isLoggedIn
+                          ? tab === "open"
+                            ? "登录后可查看当前委托并进行撤单操作。"
+                            : "登录后可查看成交、撤销和历史委托记录。"
+                          : tab === "open"
+                            ? "提交限价单后会显示在这里，可快速撤单。"
+                            : "成交、撤销、拒绝的订单会沉淀到这里。"
+                      }
+                    />
+                  )
                 )}
               </div>
             </div>
@@ -2693,12 +2749,20 @@ export default function Perpetual() {
               )}
               <button
                 type="button"
-                aria-disabled={submitDisabled}
+                disabled={!isLoggedIn}
+                aria-disabled={!isLoggedIn || submitDisabled}
                 onClick={submitOrder}
-                className={`h-10 w-full rounded-lg text-sm font-medium transition ${submitDisabled ? "bg-slate-700 text-slate-300 hover:bg-slate-600" : orderSide === "long" ? "bg-green-500 text-white hover:bg-green-400" : "bg-red-500 text-white hover:bg-red-400"}`}
+                className={`h-10 w-full rounded-lg text-sm font-medium transition ${
+                  !isLoggedIn || submitDisabled
+                    ? "cursor-not-allowed bg-slate-700 text-slate-300"
+                    : orderSide === "long"
+                      ? "bg-green-500 text-white hover:bg-green-400"
+                      : "bg-red-500 text-white hover:bg-red-400"
+                }`}
               >
-                确认{sideText(orderSide, reduceOnly)}（
-                {orderType === "limit" ? "限价" : "市价"}）
+                {!isLoggedIn
+                  ? "登录后下单"
+                  : `确认${sideText(orderSide, reduceOnly)}（${orderType === "limit" ? "限价" : "市价"}）`}
               </button>
             </div>
           </aside>

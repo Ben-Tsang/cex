@@ -7,6 +7,7 @@ import {
 } from "lightweight-charts";
 import spotApi from "@/js/api/spotApi";
 import orderApi from "@/js/api/orderApi";
+import TokenManager from "@/js/utils/token";
 import { privateWS, publicWS } from "@/js/websocket/wsManager";
 
 function formatNum(value, precision = 4) {
@@ -630,9 +631,12 @@ export default function SpotTradePage() {
   const [detailOrder, setDetailOrder] = useState(null);
   const [detailTrades, setDetailTrades] = useState([]);
   const [loadingDetailTrades, setLoadingDetailTrades] = useState(false);
+  const [isLoggedIn, setIsLoggedIn] = useState(() => TokenManager.isLogin());
 
   const maxBuyTotal = Number(quoteBalance.available || 0);
   const maxSellAmount = Number(baseBalance.available || 0);
+  const activeOrders = activeTab === "open" ? openOrders : historyOrders;
+  const hasActiveOrders = activeOrders.length > 0;
 
   const calcChangeRate = (price) => {
     const value = Number(price || 0);
@@ -654,6 +658,35 @@ export default function SpotTradePage() {
         {formErrors[field]}
       </span>
     ) : null;
+
+  const OrderEmptyState = ({ type, loading = false }) => {
+    const isOpen = type === "open";
+    const title = loading
+      ? "加载中..."
+      : isLoggedIn
+        ? isOpen
+          ? "暂无当前委托"
+          : "暂无历史委托"
+        : isOpen
+          ? "登录后查看当前委托"
+          : "登录后查看历史委托";
+    const desc = loading
+      ? ""
+      : isLoggedIn
+        ? isOpen
+          ? "提交未成交或部分成交的委托后会显示在这里。"
+          : "成交、撤销或完成的委托会沉淀到这里。"
+        : isOpen
+          ? "登录后可查看当前委托并进行撤单操作。"
+          : "登录后可查看成交、撤销和历史委托记录。";
+
+    return (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-4 text-center">
+        <div className="text-sm font-medium text-slate-400">{title}</div>
+        {desc && <div className="mt-1 text-xs text-slate-600">{desc}</div>}
+      </div>
+    );
+  };
 
   const applyCurrentPrice = (nextPrice) => {
     const value = Number(nextPrice || 0);
@@ -1070,6 +1103,11 @@ export default function SpotTradePage() {
   };
 
   const loadUserBalance = async () => {
+    if (!TokenManager.isLogin()) {
+      setBaseBalance({ available: 0, frozen: 0 });
+      setQuoteBalance({ available: 0, frozen: 0 });
+      return;
+    }
     try {
       const res = await spotApi.getUserBalance();
       const list = Array.isArray(res?.data) ? res.data : [];
@@ -1097,6 +1135,10 @@ export default function SpotTradePage() {
   };
 
   const loadOpenOrders = async () => {
+    if (!TokenManager.isLogin()) {
+      setOpenOrders([]);
+      return;
+    }
     try {
       const res = await orderApi.open({ symbol: currentSymbol?.symbol });
       const list = Array.isArray(res?.data) ? res.data : [];
@@ -1108,6 +1150,10 @@ export default function SpotTradePage() {
   };
 
   const loadHistoryOrders = async () => {
+    if (!TokenManager.isLogin()) {
+      setHistoryOrders([]);
+      return;
+    }
     try {
       const res = await orderApi.history({ symbol: currentSymbol?.symbol });
       const list = Array.isArray(res?.data) ? res.data : [];
@@ -1150,7 +1196,7 @@ export default function SpotTradePage() {
   };
 
   const refreshUserTradeState = async () => {
-    if (!currentSymbol) return;
+    if (!currentSymbol || !TokenManager.isLogin()) return;
     await Promise.all([
       loadUserBalance(),
       loadOpenOrders(),
@@ -1159,7 +1205,14 @@ export default function SpotTradePage() {
   };
 
   const refreshAll = async () => {
-    if (!currentSymbol) return;
+    if (!currentSymbol || !TokenManager.isLogin()) {
+      setBaseBalance({ available: 0, frozen: 0 });
+      setQuoteBalance({ available: 0, frozen: 0 });
+      setOpenOrders([]);
+      setHistoryOrders([]);
+      setLoadingOrders(false);
+      return;
+    }
     try {
       setLoadingOrders(true);
       await Promise.all([
@@ -1230,6 +1283,11 @@ export default function SpotTradePage() {
   };
 
   const handleOrder = () => {
+    if (!TokenManager.isLogin()) {
+      showToast("请先登录后下单", "warning");
+      window.dispatchEvent(new Event("cex:auth-required"));
+      return;
+    }
     if (!validateSpotOrder()) return;
     setConfirmOrder({
       symbol: currentSymbol.symbol,
@@ -1325,10 +1383,10 @@ export default function SpotTradePage() {
       setDayVolume(0);
       setDayAmount(0);
       dayOpenRef.current = 0;
-      refreshAll();
       loadTicker24h();
       loadDepth();
       loadTrades();
+      refreshAll();
     }
   }, [currentSymbol]);
 
@@ -1341,7 +1399,7 @@ export default function SpotTradePage() {
   useEffect(() => {
     if (!currentSymbol) return;
 
-    privateWS.connect();
+    if (TokenManager.isLogin()) privateWS.connect();
 
     const handleOrderUpdate = (data) => {
       applyPrivateOrderUpdate(data);
@@ -1380,6 +1438,15 @@ export default function SpotTradePage() {
       offOrderCanceled();
       offTradeExecution();
     };
+  }, [currentSymbol]);
+
+  useEffect(() => {
+    const handleAuthChanged = () => {
+      setIsLoggedIn(TokenManager.isLogin());
+      refreshAll();
+    };
+    window.addEventListener("cex:auth-changed", handleAuthChanged);
+    return () => window.removeEventListener("cex:auth-changed", handleAuthChanged);
   }, [currentSymbol]);
 
   useEffect(() => {
@@ -1868,6 +1935,9 @@ export default function SpotTradePage() {
                       </div>
                     </div>
 
+                    {loadingOrders || !hasActiveOrders ? (
+                      <OrderEmptyState type={activeTab} loading={loadingOrders} />
+                    ) : (
                     <div className="min-h-0 min-w-0 flex-1 overflow-auto">
                       <table className="w-full table-fixed text-sm">
                         <thead className="sticky top-0 z-10 bg-[#151d2f] text-xs font-medium text-slate-400 shadow-[0_1px_0_0_#243244]">
@@ -1900,9 +1970,11 @@ export default function SpotTradePage() {
                             <tr>
                               <td
                                 colSpan={7}
-                                className="px-4 py-8 text-center text-slate-400"
+                                className="p-0"
                               >
-                                加载中...
+                                <div className="flex min-h-[220px] items-center justify-center px-4 text-center text-slate-400">
+                                  加载中...
+                                </div>
                               </td>
                             </tr>
                           ) : activeTab === "open" ? (
@@ -1993,9 +2065,18 @@ export default function SpotTradePage() {
                               <tr>
                                 <td
                                   colSpan={7}
-                                  className="px-4 py-8 text-center text-slate-400"
+                                  className="p-0"
                                 >
-                                  暂无当前委托
+                                  <div className="flex min-h-[220px] flex-col items-center justify-center px-4 text-center">
+                                    <div className="text-sm font-medium text-slate-400">
+                                      {isLoggedIn ? "暂无当前委托" : "登录后查看当前委托"}
+                                    </div>
+                                    <div className="mt-1 text-xs text-slate-600">
+                                      {isLoggedIn
+                                        ? "提交未成交或部分成交的委托后会显示在这里。"
+                                        : "登录后可查看当前委托并进行撤单操作。"}
+                                    </div>
+                                  </div>
                                 </td>
                               </tr>
                             )
@@ -2072,15 +2153,25 @@ export default function SpotTradePage() {
                             <tr>
                               <td
                                 colSpan={7}
-                                className="px-4 py-8 text-center text-slate-400"
+                                className="p-0"
                               >
-                                暂无历史委托
+                                <div className="flex min-h-[220px] flex-col items-center justify-center px-4 text-center">
+                                  <div className="text-sm font-medium text-slate-400">
+                                    {isLoggedIn ? "暂无历史委托" : "登录后查看历史委托"}
+                                  </div>
+                                  <div className="mt-1 text-xs text-slate-600">
+                                    {isLoggedIn
+                                      ? "成交、撤销或完成的委托会沉淀到这里。"
+                                      : "登录后可查看成交、撤销和历史委托记录。"}
+                                  </div>
+                                </div>
                               </td>
                             </tr>
                           )}
                         </tbody>
                       </table>
                     </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -2588,10 +2679,19 @@ export default function SpotTradePage() {
                   <div className="flex-shrink-0 border-t border-[#243244] bg-[#151d2f] px-3 py-2">
                     <button
                       onClick={handleOrder}
-                      disabled={submitting}
-                      className={`h-10 w-full rounded-lg text-sm font-medium text-white transition ${tradeSide === "BUY" ? "bg-green-500 hover:bg-green-400" : "bg-red-500 hover:bg-red-400"} disabled:cursor-not-allowed disabled:bg-slate-600 disabled:opacity-70`}
+                      disabled={!isLoggedIn || submitting}
+                      aria-disabled={!isLoggedIn || submitting}
+                      className={`h-10 w-full rounded-lg text-sm font-medium transition ${
+                        !isLoggedIn
+                          ? "cursor-not-allowed bg-slate-700 text-slate-300"
+                          : tradeSide === "BUY"
+                            ? "bg-green-500 text-white hover:bg-green-400"
+                            : "bg-red-500 text-white hover:bg-red-400"
+                      } disabled:cursor-not-allowed disabled:bg-slate-600 disabled:opacity-70`}
                     >
-                      {submitting
+                      {!isLoggedIn
+                        ? "登录后下单"
+                        : submitting
                         ? "提交中..."
                         : `${tradeSide === "BUY" ? "买入" : "卖出"} ${currentSymbol.baseCoin}`}
                     </button>

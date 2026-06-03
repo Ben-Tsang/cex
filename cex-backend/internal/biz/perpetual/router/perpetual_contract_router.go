@@ -16,11 +16,10 @@ func NewPerpetualContractRoute(contractHandler *handler.PerpetualContractHandler
 }
 
 func (r *PerpetualContractRoute) Register(engine *gin.Engine) {
-	userGroup := engine.Group("/api/v1/user/perpetual")
+	publicGroup := engine.Group("/api/v1/user/perpetual")
 	{
-		userGroup.Use(middleware.Auth())
-		userGroup.GET("/contract/list", r.contractHandler.List)     // 查询启用中的永续合约列表。
-		userGroup.GET("/contract/detail", r.contractHandler.Detail) // 查询单个永续合约配置详情。
+		publicGroup.GET("/contract/list", r.contractHandler.List)     // 查询启用中的永续合约列表，未登录也可查看。
+		publicGroup.GET("/contract/detail", r.contractHandler.Detail) // 查询单个永续合约配置详情，未登录也可查看。
 	}
 
 	adminGroup := engine.Group("/api/v1/admin/perpetual")

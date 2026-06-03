@@ -3,6 +3,13 @@ import TokenManager from "../utils/token";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL || "http://localhost:8080";
 const NO_AUTH_WHITELIST = ["/auth/login", "/auth/register"];
+const PUBLIC_GET_PREFIXES = [
+  "/api/v1/user/spot/pair/",
+  "/api/v1/user/spot/market/",
+  "/api/v1/user/perpetual/contract/",
+  "/api/v1/user/perpetual/market/",
+  "/api/v1/user/perpetual/funding-rate/latest",
+];
 
 const showMessage = (text, type = "error") => {
   if (type === "error" && !window.__CEX_SILENT_REQUEST_ERROR__) {
@@ -18,24 +25,33 @@ const handleError = (message, type = "error", skipAlert = false) => {
   showMessage(message, type);
 };
 
+const notifyAuthRequired = () => {
+  window.dispatchEvent(new Event("cex:auth-required"));
+};
+
 const service = axios.create({
   baseURL: BASE_URL,
   timeout: 10000,
 });
 
 service.interceptors.request.use((config) => {
-  const isPublic = NO_AUTH_WHITELIST.some((url) => config.url?.includes(url));
+  const method = (config.method || "get").toLowerCase();
+  const isPublic =
+    NO_AUTH_WHITELIST.some((url) => config.url?.includes(url)) ||
+    (method === "get" &&
+      PUBLIC_GET_PREFIXES.some((url) => config.url?.startsWith(url)));
   if (isPublic) return config;
 
   const token = TokenManager.getToken();
   const needClear = token && token.startsWith("invalid_");
   if (needClear) {
     TokenManager.clear();
+    notifyAuthRequired();
     return Promise.reject(new Error("token cleared"));
   }
 
   if (!token) {
-    window.location.href = "/login";
+    notifyAuthRequired();
     return Promise.reject(new Error("not logged in"));
   }
 
@@ -52,8 +68,7 @@ service.interceptors.response.use(
     if (res.code === 401) {
       handleError("登录已过期，请重新登录", "error", skipAlert);
       TokenManager.clear();
-      window.location.href =
-        "/login?redirect=" + encodeURIComponent(window.location.pathname);
+      notifyAuthRequired();
     } else {
       handleError(res.msg || res.message || "请求失败", "error", skipAlert);
     }
@@ -66,6 +81,7 @@ service.interceptors.response.use(
       if (status === 401) {
         handleError("未授权，请重新登录", "error", skipAlert);
         TokenManager.clear();
+        notifyAuthRequired();
       } else if (status === 404) {
         handleError("请求地址不存在", "error", skipAlert);
       } else if (status === 500) {
@@ -76,7 +92,8 @@ service.interceptors.response.use(
     } else if (error.request) {
       handleError("网络异常，请检查连接", "error", skipAlert);
     } else {
-      handleError("请求配置错误", "error", skipAlert);
+      const message = error.message === "not logged in" ? "请先登录" : "请求配置错误";
+      handleError(message, "error", skipAlert);
     }
     return Promise.reject(error);
   },

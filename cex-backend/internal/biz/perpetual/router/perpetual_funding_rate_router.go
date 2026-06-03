@@ -19,10 +19,9 @@ func NewPerpetualFundingRateRoute(fundingRateHandler *handler.PerpetualFundingRa
 
 // Register 注册永续合约资金费率接口。
 func (r *PerpetualFundingRateRoute) Register(engine *gin.Engine) {
-	userGroup := engine.Group("/api/v1/user/perpetual")
+	publicGroup := engine.Group("/api/v1/user/perpetual")
 	{
-		userGroup.Use(middleware.Auth())
-		userGroup.GET("/funding-rate/latest", r.fundingRateHandler.Latest) // 查询指定合约最近一条资金费率。
+		publicGroup.GET("/funding-rate/latest", r.fundingRateHandler.Latest) // 查询指定合约最近一条资金费率，未登录也可查看。
 	}
 
 	adminGroup := engine.Group("/api/v1/admin/perpetual")

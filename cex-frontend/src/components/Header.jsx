@@ -90,7 +90,7 @@ function normalizeMessage(item) {
     id: item?.id ?? item?.ID ?? Date.now(),
     type: item?.type ?? item?.Type ?? "SYSTEM",
     level: item?.level ?? item?.Level ?? "info",
-    title: item?.title ?? item?.Title ?? "绯荤粺娑堟伅",
+    title: item?.title ?? item?.Title ?? "系统消息",
     content: item?.content ?? item?.Content ?? "",
     read: Boolean(item?.readStatus ?? item?.ReadStatus),
     time: new Date(createdAt).toLocaleString(),
@@ -98,11 +98,11 @@ function normalizeMessage(item) {
 }
 
 const MESSAGE_TYPE_META = {
-  ORDER: { text: "璁㈠崟", className: "border-blue-500/40 bg-blue-500/10 text-blue-300" },
-  TRADE: { text: "鎴愪氦", className: "border-green-500/40 bg-green-500/10 text-green-300" },
+  ORDER: { text: "订单", className: "border-blue-500/40 bg-blue-500/10 text-blue-300" },
+  TRADE: { text: "成交", className: "border-green-500/40 bg-green-500/10 text-green-300" },
   ASSET: { text: "资产", className: "border-cyan-500/40 bg-cyan-500/10 text-cyan-300" },
   RISK: { text: "风险", className: "border-amber-500/40 bg-amber-500/10 text-amber-300" },
-  SYSTEM: { text: "绯荤粺", className: "border-slate-500/40 bg-slate-500/10 text-slate-300" },
+  SYSTEM: { text: "系统", className: "border-slate-500/40 bg-slate-500/10 text-slate-300" },
 };
 
 function messageTypeMeta(type) {
@@ -325,6 +325,7 @@ function Header() {
       setPassword("");
       privateWS.connect();
       loadMessages();
+      window.dispatchEvent(new Event("cex:auth-changed"));
       showToast("登录成功");
     } catch (error) {
       showToast("登录失败，请检查账号密码", "error");
@@ -360,6 +361,7 @@ function Header() {
       setAgreement(false);
       privateWS.connect();
       loadMessages();
+      window.dispatchEvent(new Event("cex:auth-changed"));
       showToast("注册成功，已登录");
     } catch (error) {
       showToast(error?.message || "注册失败，请稍后重试", "error");
@@ -373,6 +375,7 @@ function Header() {
     setUnreadCount(0);
     setAdminMenuOpen(false);
     privateWS.close();
+    window.dispatchEvent(new Event("cex:auth-changed"));
     showToast("已退出登录");
   };
 
@@ -489,6 +492,16 @@ function Header() {
     }
     updateStatus();
   }, [isLogin]);
+
+  useEffect(() => {
+    const handleAuthRequired = () => {
+      setRegisterModal(false);
+      setLoginModal(true);
+      showToast("请先登录", "error");
+    };
+    window.addEventListener("cex:auth-required", handleAuthRequired);
+    return () => window.removeEventListener("cex:auth-required", handleAuthRequired);
+  }, []);
 
   useEffect(() => {
     const offNotification = privateWS.on("notification", (data) => {
@@ -655,12 +668,12 @@ function Header() {
               <div className="flex items-center gap-2 rounded-lg border border-[#243444] bg-[#151d2f] px-3 py-1.5">
                 <div className="flex items-center gap-1.5">
                   <div className={`h-2 w-2 rounded-full ${publicStatus ? "bg-green-400" : "bg-red-400"}`} />
-                  <span className="text-xs text-slate-300">琛屾儏</span>
+                  <span className="text-xs text-slate-300">行情</span>
                 </div>
                 <div className="h-3 w-px bg-[#243444]" />
                 <div className="flex items-center gap-1.5">
                   <div className={`h-2 w-2 rounded-full ${privateStatus ? "bg-green-400" : "bg-red-400"}`} />
-                  <span className="text-xs text-slate-300">璐︽埛</span>
+                  <span className="text-xs text-slate-300">账户</span>
                 </div>
               </div>
 
@@ -685,10 +698,10 @@ function Header() {
                       <div className="flex items-center gap-3">
                         <div className="text-sm font-medium text-white">消息中心</div>
                         <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                          <span>鍏ㄩ儴 {messageTotal}</span>
+                          <span>全部 {messageTotal}</span>
                           <span className="h-1 w-1 rounded-full bg-slate-600" />
                           <span className={unreadCount > 0 ? "text-red-300" : "text-slate-500"}>
-                            鏈 {unreadCount}
+                            未读 {unreadCount}
                           </span>
                         </div>
                       </div>
