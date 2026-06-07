@@ -1,0 +1,37 @@
+app:
+  name: "cex_backend"
+  env: "dev"
+  httpPort: 8080
+
+db:
+  host: "127.0.0.1"
+  port: 5432
+  user: "postgres"
+  password: "change_me"
+  name: "cex"
+  sslmode: "disable"
+  timezone: "Asia/Shanghai"
+
+mq:
+  host: "127.0.0.1"
+  port: 5672
+  user: "guest"
+  password: "change_me"
+  vhost: "/"
+  exchange:
+    order: "order_exchange"
+    trade: "trade_exchange"
+  queue:
+    order_prefix: "order."
+    trade_prefix: "trade."
+
+influxdb:
+  url: "http://localhost:8086"
+  token: "change_me"
+  org: "cex"
+  bucket: "cex"
+
+redis:
+  host: "127.0.0.1"
+  port: 6379
+  password: "change_me"
