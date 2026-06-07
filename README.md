@@ -1,17 +1,16 @@
 # CEX PRO
 
-CEX PRO 是一个中心化交易所模拟系统，覆盖现货交易、永续合约、资产账户、订单管理、消息中心和管理后台等核心模块。项目重点展示交易系统的业务闭环：行情加载、订单簿、撮合、成交结算、持仓、保证金、风险预估、WebSocket 实时推送和后台配置。
+CEX PRO 是我做的一个中心化交易所 demo，主要用来练习交易系统相关的业务：现货交易、永续合约、资产账户、订单管理、消息中心和管理后台。
 
-本项目用于学习、作品展示和技术交流，不接入真实交易所资金，不用于生产交易。
+项目没有接入真实资金，也不是生产系统。重点是把一个交易所页面和后端链路尽量串起来，能看到行情、下单、撮合、成交、持仓、保证金、消息推送这些流程。
 
-## 功能概览
+## 主要功能
 
 ### 现货交易
 
 - 交易对列表与交易对详情
 - K 线、成交量、24H ticker、订单簿、最新成交
-- 限价单、市价单
-- 买入、卖出、撤单
+- 限价单、市价单、买入、卖出、撤单
 - 当前委托、历史委托、成交明细
 - HTTP 初始加载 + WebSocket 实时更新
 
@@ -117,145 +116,64 @@ cex
 └── README.md
 ```
 
-## 核心业务流程
+## 大概流程
 
-### 现货交易流程
+现货下单时，会先校验交易对、价格、数量和余额，然后冻结资产，进入现货撮合引擎。订单成交后会生成成交记录，更新双方资产，并推送订单簿、最新成交、ticker 和用户订单状态。
 
-```mermaid
-flowchart LR
-  A["用户提交现货订单"] --> B["校验交易对、价格、数量、余额"]
-  B --> C["冻结资产"]
-  C --> D["进入现货撮合引擎"]
-  D --> E{"是否成交"}
-  E -->|未成交| F["进入当前委托"]
-  E -->|成交| G["生成成交记录"]
-  G --> H["更新买卖双方资产"]
-  H --> I["更新订单状态"]
-  I --> J["推送订单簿、成交、ticker、用户订单"]
-```
+永续合约下单时，会先校验合约配置、杠杆和保证金，计算风险预估，再冻结保证金和预估手续费。成交后会更新合约账户、单向持仓、盈亏、强平价和风险指标。
 
-### 永续合约流程
-
-```mermaid
-flowchart LR
-  A["用户提交合约订单"] --> B["校验合约配置、杠杆、保证金"]
-  B --> C["风险预估"]
-  C --> D["冻结保证金和预估手续费"]
-  D --> E["进入永续撮合引擎"]
-  E --> F{"是否成交"}
-  F -->|未成交| G["进入当前委托"]
-  F -->|成交| H["生成成交记录"]
-  H --> I["更新合约账户"]
-  I --> J["更新单向持仓"]
-  J --> K["计算盈亏、强平价、风险指标"]
-  K --> L["推送行情、订单、持仓和消息"]
-```
-
-## 实时数据设计
-
-页面初始化使用 HTTP 拉取快照数据：
-
-- 交易对或合约列表
-- K 线历史数据
-- 订单簿快照
-- 最新成交
-- ticker
-- 用户余额、委托、持仓
-
-实时变化使用 WebSocket 推送：
-
-- 订单簿增量
-- 最新成交
-- ticker
-- K 线
-- 用户订单更新
-- 用户持仓更新
-- 消息通知
-
-前端会对 HTTP 初始化和 WebSocket 推送做合并处理，避免刷新时只能等待推送，也避免初始化期间推送数据丢失。
-
-## 本地运行
-
-### 前置依赖
-
-- Node.js
-- Go
-- PostgreSQL
-- Redis
-- RabbitMQ
-- InfluxDB
-
-### 后端配置
-
-本地真实配置文件不应提交到仓库。可以复制示例配置后按本地环境修改：
-
-```bash
-cd cex-backend
-copy config.example.yml config.yml
-```
-
-### 启动后端
-
-```bash
-cd cex-backend
-go mod download
-go run ./cmd/server
-```
-
-### 启动前端
-
-```bash
-cd cex-frontend
-npm install
-npm run dev
-```
-
-## 测试
-
-后端核心测试：
-
-```bash
-cd cex-backend
-go test ./...
-```
-
-前端构建检查：
-
-```bash
-cd cex-frontend
-npm run build
-```
-
-部分数据库链路测试默认跳过，避免误写开发库。需要显式配置测试库 DSN，并确保数据库名包含 `test`：
-
-```powershell
-$env:CEX_TEST_DATABASE_DSN="host=127.0.0.1 user=postgres password=change_me dbname=cex_backend_test port=5432 sslmode=disable TimeZone=Asia/Shanghai"
-go test ./internal/biz/perpetual/service
-```
-
-更多说明见：[永续合约测试说明](cex-backend/docs/perpetual-testing.md)
+页面首次加载主要走 HTTP 请求，例如交易对、K 线历史、订单簿快照、最新成交、ticker、余额、委托和持仓。后续行情和用户状态变化走 WebSocket 推送。
 
 ## 页面截图
 
-截图建议放在 `docs/images` 目录，并在这里补充展示。
+### 现货交易
 
-```text
-docs/images/spot.png
-docs/images/perpetual.png
-docs/images/assets.png
-docs/images/orders.png
-docs/images/admin-pair.png
-docs/images/risk-center.png
-```
+![现货交易](docs/images/spot.png)
 
-## 安全说明
+### 永续合约
 
-- `cex-backend/config.yml` 为本地真实配置文件，不提交到仓库。
-- `.env`、`.env.local`、日志、构建产物和本地工具配置不提交到仓库。
-- 公开仓库只保留示例配置，例如 `config.example.yml` 和 `.env.example`。
-- 数据库密码、Redis 密码、RabbitMQ 密码、InfluxDB Token 必须使用本地配置文件维护。
-- 本项目仅用于学习和作品展示，不应用于真实生产交易。
+![永续合约](docs/images/perpetual.png)
 
-## 许可证
+### 资产中心
 
-本项目仅用于个人学习、技术交流和作品展示。未经授权，请勿用于商业用途。
+![资产中心](docs/images/assets.png)
+
+### 现货订单
+
+![现货订单](docs/images/orders-spot.png)
+
+### 永续合约订单
+
+![永续合约订单](docs/images/orders-perpetual.png)
+
+### 币种管理
+
+![币种管理](docs/images/admin-coin.png)
+
+### 现货交易对管理
+
+![现货交易对管理](docs/images/admin-spot-pair.png)
+
+### 永续合约管理
+
+![永续合约管理](docs/images/admin-perpetual-pair.png)
+
+### 保险基金
+
+![保险基金](docs/images/insurance-fund.png)
+
+### 风控中心
+
+![风控中心](docs/images/risk-center.png)
+
+### 管理员管理
+
+![管理员管理](docs/images/admin-user.png)
+
+### 消息中心
+
+![消息中心](docs/images/notification-center.png)
+
+## 说明
+
+这是个人学习和作品展示项目，不用于真实交易。
